@@ -80,6 +80,19 @@ python hazmat_live.py --source 폴더/            # 폴더 (라벨이 있으면 
 
 각도는 이미지 기준입니다: 0° = 오른쪽, 시계방향이 +.
 
+## 테스트용 카메라 노드
+
+realsense-ros 없이 웹캠이나 동영상 파일을 `/camera/camera/color/image_raw`로 발행합니다
+(빌드 후 `source install/setup.bash` 필요). realsense-ros와 토픽 이름이 같으므로 동시에 켜지 마세요.
+
+```bash
+ros2 run luco_vision camera_node                                     # /dev/video0
+ros2 run luco_vision camera_node --ros-args -p source:=/경로/영상.mp4
+ros2 run rqt_image_view rqt_image_view                               # 영상 보기
+```
+
+`width`, `height`, `fps`, `topic`, `frame_id` 파라미터도 바꿀 수 있습니다.
+
 ## 폴더 구성
 
 ```
@@ -89,6 +102,6 @@ luco_vision/
 │   ├── *_live.py       카메라·사진 테스트 도구
 │   ├── paths.py        모델 경로
 │   └── explore_*.py    알고리즘 개발용 셀 노트북 (VS Code # %%)
-└── luco_vision/        ROS 2 패키지 (노드는 아직 없음)
+└── luco_vision/        ROS 2 패키지 (camera_node.py: 테스트용 카메라 노드)
 intrinsics_1920x1080.txt   D435 컬러 카메라 내부 파라미터
 ```
