@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+
+# 결과·모델 (저장소 밖에서 관리)
+*_saves/
+*.pt
+*.onnx
+*.engine

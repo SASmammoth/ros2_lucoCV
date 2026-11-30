@@ -1,0 +1,8 @@
+width 1920
+height 1080
+fx 1360.9658203125
+fy 1359.6898193359375
+cx 975.5435791015625
+cy 566.3831176757812
+model distortion.inverse_brown_conrady
+coeffs [0.0, 0.0, 0.0, 0.0, 0.0]
