@@ -24,8 +24,9 @@ from ultralytics import YOLO
 from ring_lib import (
     judge_ring, draw_frame_overlay, draw_rect_overlay, level_lines, put_lines, LevelVoter,
 )
+from paths import SEG_WEIGHTS, check_model
 
-DEFAULT_WEIGHTS = Path.home() / "datasets/rescue_hazmat/runs/victim_box_etc/ver_1s-2/weights/best.pt"
+DEFAULT_WEIGHTS = SEG_WEIGHTS
 VIEW_H = 720            # 화면에 보일 높이 (px)
 
 
@@ -164,7 +165,7 @@ def main():
     ap.add_argument("--save-dir", type=Path, default=Path("ring_saves"))
     args = ap.parse_args()
 
-    model = YOLO(args.weights)
+    model = YOLO(check_model(args.weights))
     print("classes:", model.names)
     if args.source == "cam":
         run_camera(model, args)

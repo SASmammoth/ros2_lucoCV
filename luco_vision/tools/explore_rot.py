@@ -12,14 +12,14 @@ from ultralytics import YOLO
 import pyrealsense2 as rs
 
 # %%
-model = YOLO(
-    "/home/sasmammoth/datasets/rescue_hazmat/runs/victim_box_etc/ver_1s-2/weights/best.pt"
-)
+from tools.paths import SEG_WEIGHTS  # cwd = src/luco_vision (VS Code 셀 실행 기준)
+
+model = YOLO(str(SEG_WEIGHTS))
 print(model.names)
 
 # %%
 img = cv2.imread(
-    "/home/sasmammoth/datasets/rescue_hazmat/label_sets/victim_box_etc/tool_test/cap_20261127_011636_709.jpg"
+    str(Path.home() / "datasets/rescue_hazmat/label_sets/victim_box_etc/tool_test/cap_20261127_011636_709.jpg")
 )  # BGR, (H, W, 3), uint8
 if img is None:
     raise FileNotFoundError("못 읽음")

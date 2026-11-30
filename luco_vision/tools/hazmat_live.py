@@ -29,8 +29,9 @@ from hazmat_lib import (
     HazmatParams, HazmatVoter, detect_hazmat, draw_dets, crops_strip, put_lines,
     load_yolo_labels, match,
 )
+from paths import HAZMAT_WEIGHTS, check_model
 
-DEFAULT_WEIGHTS = Path.home() / "datasets/rescue_hazmat/runs/hazmat_/ver_1s/weights/best.pt"
+DEFAULT_WEIGHTS = HAZMAT_WEIGHTS
 VIEW_H = 720
 STRIP_W = 180
 
@@ -199,7 +200,7 @@ def main():
     ap.add_argument("--save-dir", type=Path, default=Path("hazmat_saves"))
     args = ap.parse_args()
 
-    model = YOLO(args.weights)
+    model = YOLO(check_model(args.weights))
     print("classes:", model.names)
     p = HazmatParams(imgsz=args.imgsz, conf_min=args.conf)
     if args.source == "cam":

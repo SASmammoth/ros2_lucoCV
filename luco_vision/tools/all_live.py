@@ -32,11 +32,8 @@ import rot_lib
 import qr_lib
 import hazmat_lib
 from rot_lib import put_lines
+from paths import SEG_WEIGHTS, HAZMAT_WEIGHTS, WECHAT_DIR, check_model
 
-HOME = Path.home()
-SEG_WEIGHTS = HOME / "datasets/rescue_hazmat/runs/victim_box_etc/ver_1s-2/weights/best.pt"
-HAZMAT_WEIGHTS = HOME / "datasets/rescue_hazmat/runs/hazmat_/ver_1s/weights/best.pt"
-WECHAT_DIR = HOME / "yolo/wechat"
 
 VIEW_H = 720
 TILE = VIEW_H // 2
@@ -71,9 +68,9 @@ class RSCamera:
 class AllJudge:
     def __init__(self, args):
         self.args = args
-        self.seg = YOLO(args.weights)
+        self.seg = YOLO(check_model(args.weights))
         print("seg classes:", self.seg.names)
-        self.haz = YOLO(args.hazmat_weights) if "hazmat" in args.only else None
+        self.haz = YOLO(check_model(args.hazmat_weights)) if "hazmat" in args.only else None
         if self.haz is not None:
             print("hazmat classes:", self.haz.names)
         self.reader, self.qr_mode = qr_lib.make_reader(args.wechat or None)

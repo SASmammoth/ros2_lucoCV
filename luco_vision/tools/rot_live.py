@@ -30,8 +30,9 @@ from rot_lib import (
     RotParams, RotTracker, get_angle, draw_frame_overlay, draw_debug, draw_plot, put_lines,
     GREEN, RED, YELLOW,
 )
+from paths import SEG_WEIGHTS, check_model
 
-DEFAULT_WEIGHTS = Path.home() / "datasets/rescue_hazmat/runs/victim_box_etc/ver_1s-2/weights/best.pt"
+DEFAULT_WEIGHTS = SEG_WEIGHTS
 VIEW_H = 720
 STATUS_COLOR = {"DONE": GREEN, "TIMEOUT": RED, "COLLECT": YELLOW, "SKIP": (200, 200, 200)}
 
@@ -212,7 +213,7 @@ def main():
     ap.add_argument("--save-dir", type=Path, default=Path("rot_saves"))
     args = ap.parse_args()
 
-    model = YOLO(args.weights)
+    model = YOLO(check_model(args.weights))
     print("classes:", model.names)
     p = RotParams(conf_min=args.conf)
     if args.source == "cam":

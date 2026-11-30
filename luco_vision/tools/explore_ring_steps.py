@@ -14,9 +14,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 LIB_DIR = "./tools/"                                # ring_lib.py가 있는 폴더
-IMG_PATH = "/home/sasmammoth/datasets/rescue_hazmat/raw/cap_20261125_201830_430.jpg"
+IMG_PATH = str(Path.home() / "datasets/rescue_hazmat/raw/cap_20261125_201830_430.jpg")
 POLY_SOURCE = "model"                        # "model" 또는 "label"
-MODEL_PATH = "/home/sasmammoth/datasets/rescue_hazmat/runs/victim_box_etc/ver_1s-2/weights/best.pt"  # POLY_SOURCE="model"일 때
+MODEL_PATH = "~/luco_ws/model/seg_openvino_model"   # POLY_SOURCE="model"일 때 (tools/paths.py와 같은 위치)
 LABEL_PATH = None                            # POLY_SOURCE="label"일 때 (.txt)
 CLS_ID = 0                                   # 원형 표적 클래스
 IMGSZ = 640

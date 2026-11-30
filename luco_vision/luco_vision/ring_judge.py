@@ -466,11 +466,11 @@ def draw_ring_result(res, title=""):
 
 
 # %% 4-1. 실행: 사진 한 장
-model = YOLO(
-    "/home/sasmammoth/datasets/rescue_hazmat/runs/victim_box_etc/ver_1s-2/weights/best.pt"
-)
+from tools.paths import SEG_WEIGHTS  # cwd = src/luco_vision (VS Code 셀 실행 기준)
+
+model = YOLO(str(SEG_WEIGHTS))
 img = cv2.imread(
-    "/home/sasmammoth/datasets/rescue_hazmat/label_sets/victim_box_etc/tool_test/cap_20261126_231641_963.jpg"
+    str(Path.home() / "datasets/rescue_hazmat/label_sets/victim_box_etc/tool_test/cap_20261126_231641_963.jpg")
 )
 if img is None:
     raise FileNotFoundError("못 읽음")
@@ -481,7 +481,7 @@ draw_ring_result(res)
 
 # %% 4-2. 실행: 폴더 전체 (요약만)
 folder = Path(
-    "/home/sasmammoth/datasets/rescue_hazmat/label_sets/victim_box_etc/tool_test"
+    str(Path.home() / "datasets/rescue_hazmat/label_sets/victim_box_etc/tool_test")
 )
 files = sorted(
     p for p in folder.rglob("*") if p.suffix.lower() in (".jpg", ".jpeg", ".png")

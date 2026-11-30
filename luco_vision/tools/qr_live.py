@@ -24,9 +24,10 @@ from qr_lib import (
     QRParams, QRVoter, make_reader, read_qr, draw_frame_overlay, draw_clean, put_lines,
     GREEN, RED, YELLOW,
 )
+from paths import SEG_WEIGHTS, WECHAT_DIR, check_model
 
-DEFAULT_WEIGHTS = Path.home() / "datasets/rescue_hazmat/runs/victim_box_etc/ver_1s-2/weights/best.pt"
-DEFAULT_WECHAT = Path.home() / "yolo/wechat"
+DEFAULT_WEIGHTS = SEG_WEIGHTS
+DEFAULT_WECHAT = WECHAT_DIR
 VIEW_H = 720
 
 
@@ -159,7 +160,7 @@ def main():
 
     reader, mode = make_reader(args.wechat or None)
     print(f"OpenCV {cv2.__version__}, WeChat reader = {mode}")
-    model = YOLO(args.weights)
+    model = YOLO(check_model(args.weights))
     print("classes:", model.names)
     p = QRParams(conf_min=args.conf, scale=args.scale, retry_scales=tuple(args.retry))
     if args.source == "cam":
