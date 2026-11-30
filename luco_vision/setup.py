@@ -10,6 +10,8 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+        ('share/' + package_name + '/scripts', ['scripts/luco_net.sh']),
+        ('share/' + package_name + '/config/dds', ['config/dds/cyclonedds_luco.xml']),
     ],
     install_requires=['setuptools'],
     zip_safe=True,

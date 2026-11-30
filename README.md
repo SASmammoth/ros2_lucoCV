@@ -93,6 +93,22 @@ ros2 run rqt_image_view rqt_image_view                               # 영상 �
 
 `width`, `height`, `fps`, `topic`, `frame_id` 파라미터도 바꿀 수 있습니다.
 
+## 로봇 PC(luco)와 원격 통신
+
+로봇 PC와 개발 PC **양쪽 터미널에서** `luco_net.sh`를 `source`합니다
+(CycloneDDS, `ROS_DOMAIN_ID=79`). 기본 IP는 로봇 `192.168.0.68`, 개발 PC `192.168.0.102`이고,
+다르면 `LUCO_ROBOT_IP`, `LUCO_PC_IP`를 먼저 `export`합니다.
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source ~/luco_ws/src/lucoCV/luco_vision/scripts/luco_net.sh   # 경로는 받은 위치에 맞게
+
+# 로봇 PC
+ros2 launch realsense2_camera rs_launch.py enable_depth:=false rgb_camera.color_profile:=640x480x15
+# 개발 PC (목록에서 compressed 토픽 선택)
+ros2 run rqt_image_view rqt_image_view
+```
+
 ## 폴더 구성
 
 ```
@@ -102,6 +118,8 @@ luco_vision/
 │   ├── *_live.py       카메라·사진 테스트 도구
 │   ├── paths.py        모델 경로
 │   └── explore_*.py    알고리즘 개발용 셀 노트북 (VS Code # %%)
+├── scripts/luco_net.sh 로봇 PC 원격 통신 환경 설정
+├── config/dds/         CycloneDDS 설정
 └── luco_vision/        ROS 2 패키지 (camera_node.py: 테스트용 카메라 노드)
 intrinsics_1920x1080.txt   D435 컬러 카메라 내부 파라미터
 ```

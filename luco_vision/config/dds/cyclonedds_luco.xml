@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- luco 원격 통신용 CycloneDDS 설정 (로봇 PC·개발 PC 공용). IP는 luco_net.sh 가 환경변수로 넣어 줌. -->
+<CycloneDDS xmlns="https://cdds.io/config">
+  <Domain Id="any">
+    <General>
+      <Interfaces>
+        <NetworkInterface address="${LUCO_SELF_IP}"/>
+      </Interfaces>
+      <!-- 참가자 탐색에만 멀티캐스트, 데이터는 유니캐스트 (Wi-Fi용) -->
+      <AllowMulticast>spdp</AllowMulticast>
+    </General>
+    <Discovery>
+      <ParticipantIndex>auto</ParticipantIndex>
+      <MaxAutoParticipantIndex>120</MaxAutoParticipantIndex>
+      <Peers>
+        <Peer address="${LUCO_ROBOT_IP}"/>
+        <Peer address="${LUCO_PC_IP}"/>
+      </Peers>
+    </Discovery>
+  </Domain>
+</CycloneDDS>
