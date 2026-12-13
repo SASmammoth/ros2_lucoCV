@@ -1,0 +1,41 @@
+/box_pose_node:
+  ros__parameters:
+    # model_dir: 생략하면 ~/luco_ws/model/box_openvino_model (LUCO_MODEL_DIR)
+    device: "AUTO"
+    conf: 0.5
+    color_topic: "/camera/camera/color/image_raw"
+    depth_topic: "/camera/camera/aligned_depth_to_color/image_raw"
+    info_topic: "/camera/camera/color/camera_info"
+    qos_reliable: true              # realsense 기본 발행과 같게. best effort 면 false
+    base_frame: "base_link"
+    optical_frame: "head_camera_optical_frame"
+    # optical_frame → D435 컬러 렌즈 [오른쪽, 아래, 앞] (m). CAD 메시 + realsense2_description 값.
+    # optical_frame 이 이미 컬러 렌즈 위치면 [0.0, 0.0, 0.0]
+    camera_offset: [-0.0325, 0.0, -0.0023]
+    floor_z: -0.0613                # luco URDF: base_link 는 바닥에서 61.3 mm 위
+    depth_scale: 0.001
+    max_range: 2.0
+    mask_erode_px: 4
+    z_floor: 0.015
+    max_points: 2000
+    min_points: 150
+    huber_k: 0.01
+    max_iter: 30
+    lambda0: 0.01
+    sym90_tol: 0.10
+    max_rms: 0.012
+    inlier_dist: 0.02
+    min_inlier_ratio: 0.6
+    n_frames: 5
+    open_box_drop_inner: true
+    publish_markers: true
+    auto_period: 0.0                # >0 이면 이 주기(초)로 자동 추정 (RViz 확인용)
+    # 상자 바깥 치수 [L, W, H] (m). 0 이면 그 상자는 추정하지 않음
+    box0_name: "00_supply_box"
+    box0_size: [0.095, 0.095, 0.095]
+    box0_open: false
+    box1_name: "01_victim_box"
+    box1_size: [0.0, 0.0, 0.0]      # TODO(경민): victim box 치수
+    box1_open: true
+    box1_wall_t: 0.005              # TODO(경민)
+    box1_floor_t: 0.005             # TODO(경민)

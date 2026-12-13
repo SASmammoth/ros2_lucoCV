@@ -1,0 +1,114 @@
+"""프레임 하나 → 상자별 자세, 여러 프레임 → 최종 결과. node.py 와 run_offline.py 가 공용."""
+from dataclasses import dataclass
+
+import numpy as np
+
+from .box_fit import BoxSpec, corners, fit_box, FitParams, is_square
+from .cloud import mask_to_points, preprocess, transform
+from .symmetry import combine, normalize
+
+
+@dataclass
+class CloudParams:
+    depth_scale: float = 0.001
+    max_range: float = 2.0
+    mask_erode_px: int = 4
+    z_floor: float = 0.015
+    max_points: int = 2000
+
+
+@dataclass
+class Box:
+    class_id: int
+    spec: BoxSpec
+    score: float
+    beta: np.ndarray
+    rms: float
+    n_points: int
+    ok: bool
+    reason: str
+    points: np.ndarray          # 최적화에 쓴 점 (base)
+
+    def to_dict(self, floor_z, tol):
+        return {
+            'class_name': self.spec.name, 'class_id': self.class_id,
+            'x': float(self.beta[0]), 'y': float(self.beta[1]),
+            'z': floor_z + self.spec.H / 2, 'theta': float(self.beta[2]),
+            'corners': corners(self.beta, self.spec, floor_z).round(4).tolist(),
+            'rms': float(self.rms), 'n_points': int(self.n_points),
+            'score': float(self.score), 'ok': bool(self.ok), 'reason': self.reason,
+            'ambiguous_90': bool(is_square(self.spec, tol)),
+        }
+
+
+def order_of(spec, tol):
+    return 4 if is_square(spec, tol) else 2
+
+
+def estimate_frame(dets, depth, k, T, specs, cloud_params, fit_params, log=None):
+    """dets: Detector 결과. specs: {class_id: BoxSpec}. T: base ← camera optical (4×4)."""
+    boxes = []
+    for class_id, score, mask in dets:
+        spec = specs.get(class_id)
+        if spec is None:
+            continue
+        cam = mask_to_points(depth, mask, k, cloud_params.depth_scale,
+                             cloud_params.mask_erode_px, cloud_params.max_range)
+        pts = preprocess(transform(cam, T), spec, fit_params.floor_z,
+                         cloud_params.z_floor, cloud_params.max_points)
+        res = fit_box(pts, T[:2, 3], spec, fit_params)
+        if res is None:
+            if log:
+                log(f'{spec.name}: too few points ({len(pts)})')
+            continue
+        res.beta[2] = normalize(res.beta[2], order_of(spec, fit_params.sym90_tol))
+        boxes.append(Box(class_id, spec, score, res.beta, res.rms, res.n_points,
+                         res.ok, res.reason, pts))
+    return boxes
+
+
+def merge_frames(frames, fit_params, max_pos_std=0.01, max_theta_std_deg=3.0):
+    """
+    N 프레임 결과(list[list[Box]])를 상자별로 묶어 중앙값.
+
+    같은 클래스이고 가까운(긴 변의 절반 이내) 검출을 같은 상자로 봄.
+    """
+    groups = []
+    for index, boxes in enumerate(frames):
+        for box in boxes:
+            near = max(box.spec.L, box.spec.W) / 2
+            for g in groups:
+                last = g[-1][1]
+                if (last.class_id == box.class_id and g[-1][0] != index
+                        and np.linalg.norm(last.beta[:2] - box.beta[:2]) < near):
+                    g.append((index, box))
+                    break
+            else:
+                groups.append([(index, box)])
+
+    out = []
+    n = len(frames)
+    for g in groups:
+        boxes = [b for _, b in g]
+        spec = boxes[0].spec
+        good = [b for b in boxes if b.ok] or boxes
+        beta, pos_std, th_std = combine([b.beta for b in good],
+                                        order_of(spec, fit_params.sym90_tol))
+        ok_count = sum(b.ok for b in boxes)
+        reason = ''
+        if ok_count < (n + 1) // 2:
+            reason = next((b.reason for b in boxes if b.reason),
+                          f'seen in {ok_count}/{n} frames')
+        elif pos_std > max_pos_std:
+            reason = f'position std {pos_std:.3f} > {max_pos_std}'
+        elif np.rad2deg(th_std) > max_theta_std_deg:
+            reason = f'theta std {np.rad2deg(th_std):.1f} > {max_theta_std_deg}'
+        last = good[-1]
+        out.append(Box(last.class_id, spec, float(np.median([b.score for b in good])), beta,
+                       float(np.median([b.rms for b in good])),
+                       int(np.median([b.n_points for b in good])), not reason, reason,
+                       last.points))
+    return out
+
+
+__all__ = ['Box', 'BoxSpec', 'CloudParams', 'FitParams', 'estimate_frame', 'merge_frames']

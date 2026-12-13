@@ -1,0 +1,64 @@
+Panels:
+- Class: rviz_common/Displays
+  Name: Displays
+- Class: rviz_common/Views
+  Name: Views
+Visualization Manager:
+  Class: ''
+  Global Options:
+    Fixed Frame: base_footprint
+    Frame Rate: 30
+  Displays:
+  - Class: rviz_default_plugins/Grid
+    Name: Grid (0.1 m)
+    Enabled: true
+    Cell Size: 0.1
+    Plane Cell Count: 30
+  - Class: rviz_default_plugins/RobotModel
+    Name: RobotModel
+    Enabled: true
+    Alpha: 0.7
+    Description Source: Topic
+    Description Topic:
+      Value: /robot_description
+      Depth: 1
+      Durability Policy: Transient Local
+      Reliability Policy: Reliable
+  - Class: rviz_default_plugins/TF
+    Name: TF
+    Enabled: true
+    Marker Scale: 0.3
+    Show Names: true
+    Show Arrows: false
+    Frames:
+      All Enabled: false
+      base_link:
+        Value: true
+      head_camera_optical_frame:
+        Value: true
+  - Class: rviz_default_plugins/MarkerArray
+    Name: 상자 자세
+    Enabled: true
+    Topic:
+      Value: /box_pose_node/markers
+  - Class: rviz_default_plugins/Image
+    Name: 검출 영상
+    Enabled: true
+    Topic:
+      Value: /box_pose_node/debug/compressed
+  Tools:
+  - Class: rviz_default_plugins/MoveCamera
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Name: Current View
+      Distance: 2.0
+      Pitch: 0.7
+      Yaw: 2.4
+      Focal Point:
+        X: -0.4
+        Y: 0.0
+        Z: 0.1
+Window Geometry:
+  Width: 1280
+  Height: 800

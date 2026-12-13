@@ -10,6 +10,7 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+        ('share/' + package_name + '/launch', ['launch/rsp.launch.py']),
         ('share/' + package_name + '/scripts', ['scripts/luco_net.sh']),
         ('share/' + package_name + '/config/dds', ['config/dds/cyclonedds_luco.xml']),
     ],
@@ -27,6 +28,7 @@ setup(
     entry_points={
         'console_scripts': [
             'camera_node = luco_vision.camera_node:main',
+            'pan_state_node = luco_vision.pan_state_node:main',
         ],
     },
 )
