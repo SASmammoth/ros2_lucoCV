@@ -89,7 +89,11 @@ lane_path_node:
     robot_rear: 0.292
     robot_width: 0.424
     leak_dist: 0.50
-    d_goal_min: 0.25
+    # 목표 칸 = 벽에서 이만큼 떨어진 칸 중 가장 먼 곳. 0.25 는 실제 차로(반폭 약 0.30 m, 흐린 테이프로 벽이
+    # 2~4 칸 두께)에서 목표를 자주 못 찾음 → 0.20 (2026-12-16 bag: 가운데에서 경로 0.4 m 이상 55% → 100%,
+    # sim_track --noise 10/10 같은 여유)
+    d_goal_min: 0.20
+    min_wall_blob: 0.10             # 가로 · 세로 10 cm 미만 벽 덩어리는 경로 계산에서 무시 (빛번짐 부스러기)
     smooth_sigma: 0.20
     path_step: 0.05
     fill_front: 0.60
