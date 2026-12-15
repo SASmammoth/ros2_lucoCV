@@ -25,7 +25,7 @@ lane_grid_node:
     # 검출 — D435 영상으로 다시 잴 것 (ros2 run lane_nav hsv_probe)
     roi_top_ratio: 0.0              # 피치 45°: 화면 전체가 바닥 (지평선 없음). 명세 0.3 은 양쪽 선을 잘라 냄
     white_s_max: 60
-    white_v_min: 220
+    white_v_min: 180                # 2026-12-15 hsv_probe (D435, 자동 노출)
     yellow_h: [20, 35]
     yellow_s_min: 80
     yellow_v_min: 80
