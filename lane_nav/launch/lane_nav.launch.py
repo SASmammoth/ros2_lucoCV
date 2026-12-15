@@ -12,6 +12,9 @@ pan: control = pan_node (모터를 /lane/pan_target 으로 돌림, 각도 발행
 
 카메라 장착 보정: check_camera_pose 가 저장한 보정 파일(기본 ~/.ros/lane_nav/camera_calib.yaml)이 있으면
 lane_nav.yaml 다음에 읽어 camera_correction_deg / mount_correction_deg 를 덮어쓴다. calib:=<경로> 로 바꿈.
+
+bag 재생 (노트북): ros2 bag play <bag> --clock ... 과 함께
+    ros2 launch lane_nav lane_nav.launch.py cameras:=false pan:=none path:=false use_sim_time:=true
 """
 import os
 
@@ -22,7 +25,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration, PythonExpression
-from launch_ros.actions import Node
+from launch_ros.actions import Node, SetParameter
 
 JPEG_QUALITY = 80
 
@@ -107,8 +110,11 @@ def generate_launch_description():
                               default_value=os.path.join(share, 'config', 'lane_nav.yaml')),
         DeclareLaunchArgument('calib', default_value=calib_file.default_path(),
                               description='카메라 장착 보정 파일 (check_camera_pose 가 저장, 없으면 yaml 값)'),
+        DeclareLaunchArgument('use_sim_time', default_value='false',
+                              description='true: bag 재생 시간(/clock) 사용 (ros2 bag play --clock)'),
         DeclareLaunchArgument('grid', default_value='true', description='lane_grid_node'),
         DeclareLaunchArgument('path', default_value='true', description='lane_path_node'),
+        SetParameter(name='use_sim_time', value=LaunchConfiguration('use_sim_time')),  # 아래 모든 노드
         OpaqueFunction(function=cameras),
         Node(package='luco_vision', executable='pan_node', output='screen',
              parameters=[{'target_topic': '/lane/pan_target'}],
