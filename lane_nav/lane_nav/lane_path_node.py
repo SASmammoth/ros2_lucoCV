@@ -172,6 +172,8 @@ class LanePathNode(Node):
 
     def tick(self):
         if self.state in (IDLE, DONE):
+            self.path = None
+            self.publish_path(None)         # 빈 경로: rviz 등에 지난 경로가 남지 않게
             self.publish_pan(None)
             self.publish_state(self.reason)
             return
