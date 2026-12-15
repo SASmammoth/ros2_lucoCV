@@ -14,6 +14,7 @@
   ~/reset        (std_srvs/Trigger) 격자 비우기
   ~/start_walls  (std_srvs/Trigger) 지금 자세에서 출발 가상 벽(ㄷ자, 명세 7.4) 그리기
 """
+from collections import deque
 import math
 import time
 
@@ -108,6 +109,11 @@ class LaneGridNode(Node):
         self.last_pose = None           # (x, y, yaw) odom
         self.last_frame_t = None
         self.last_proc = 0.0
+        self.pending = deque(maxlen=30)     # (color, depth) 대기열 (약 2초)
+        self.tf_lag = 0.0                   # 최신 영상 시각 − TF 최신 시각 (s)
+        self.img_age = 0.0                  # 처리할 때 영상이 얼마나 지났나 (s, 시계 차이 포함)
+        self.recv_age = deque(maxlen=50)    # 도착 순간 (지금 − 영상 시각). 음수 = 카메라 시계가 앞섬
+        self.tf_age = 0.0                   # 지금 − TF 최신 시각
         self.path_yaw = None
         self.path_t = 0.0
         self.frames = 0
@@ -139,6 +145,7 @@ class LaneGridNode(Node):
         self.create_service(Trigger, '~/reset', self.on_reset)
         self.create_service(Trigger, '~/start_walls', self.on_start_walls)
         self.create_timer(1.0, self.on_watchdog)
+        self.create_timer(0.02, self.process_pending)
         self.get_logger().info(
             f'구독: {self.color_topic}' + (f' + {self.depth_topic}' if self.use_depth else '')
             + f', TF {self.odom_frame} ← {self.base_frame} / {self.optical_frame}')
@@ -193,13 +200,58 @@ class LaneGridNode(Node):
             target, source, stamp, timeout=Duration(seconds=self.tf_timeout)))
 
     def on_frame(self, color_msg, depth_msg):
-        now = time.monotonic()
-        self.last_frame_t = now
-        if now - self.last_proc < 1.0 / self.rate - 0.005:
+        """영상은 대기열에만 넣는다. 처리는 TF 가 그 시각까지 도착한 뒤 (process_pending)."""
+        self.last_frame_t = time.monotonic()
+        self.pending.append((color_msg, depth_msg))
+        # 도착했을 때 영상 시각이 지금보다 얼마나 지났나. 음수면 카메라 시계가 시스템 시계보다 앞섬
+        now = self.get_clock().now()
+        self.recv_age.append((now - Time.from_msg(color_msg.header.stamp)).nanoseconds * 1e-9)
+
+    def tf_latest(self):
+        """odom ← base, odom ← optical 둘 다 있는 가장 최근 TF 시각 (ns). 없으면 None."""
+        try:
+            a = self.tf_buf.lookup_transform(self.odom_frame, self.base_frame, Time())
+            b = self.tf_buf.lookup_transform(self.odom_frame, self.optical_frame, Time())
+        except TransformException as e:
+            self.get_logger().warn(f'TF 없음: {e}', throttle_duration_sec=2.0)
+            return None
+        latest = min(Time.from_msg(a.header.stamp).nanoseconds,
+                     Time.from_msg(b.header.stamp).nanoseconds)
+        # TF 최신 시각이 지금보다 얼마나 지났나 (크면 odom TF 가 늦게 / 드물게 옴)
+        self.tf_age = (self.get_clock().now().nanoseconds - latest) * 1e-9
+        return latest
+
+    def process_pending(self):
+        """TF 가 영상 시각까지 도착한 영상 중 가장 새 것을 처리 (TF 가 영상보다 늦게 와도 멈추지 않음).
+
+        바퀴 odom TF 가 영상보다 늦게 도착하면 영상 시각으로 바로 찾을 수 없다 (미래 시각).
+        기다리며 막지 않고, 대기열에서 TF 로 덮인 가장 새 영상을 고른다.
+        """
+        if not self.pending or time.monotonic() - self.last_proc < 1.0 / self.rate - 0.005:
             return
         if self.K is None:
             self.get_logger().warn('camera_info 대기', throttle_duration_sec=2.0)
             return
+        latest = self.tf_latest()
+        if latest is None:
+            return
+        stamps = [Time.from_msg(c.header.stamp).nanoseconds for c, _ in self.pending]
+        ok = [i for i, t in enumerate(stamps) if t <= latest]
+        if not ok:
+            lag = (stamps[-1] - latest) * 1e-9
+            self.tf_lag = lag
+            if lag > 1.0:
+                self.get_logger().warn(f'TF 가 영상보다 {lag:.2f}s 늦음 (시계 / odom 확인)',
+                                       throttle_duration_sec=2.0)
+            return
+        k = ok[-1]
+        color_msg, depth_msg = self.pending[k]
+        self.tf_lag = (stamps[-1] - latest) * 1e-9
+        for _ in range(k + 1):              # 고른 것과 그보다 오래된 것은 버림
+            self.pending.popleft()
+        self.process(color_msg, depth_msg)
+
+    def process(self, color_msg, depth_msg):
         t0 = time.perf_counter()
         stamp = Time.from_msg(color_msg.header.stamp)
         try:
@@ -208,7 +260,8 @@ class LaneGridNode(Node):
         except TransformException as e:
             self.get_logger().warn(f'TF 실패 (영상 시각 기준): {e}', throttle_duration_sec=2.0)
             return
-        self.last_proc = now
+        self.last_proc = time.monotonic()
+        self.img_age = (self.get_clock().now() - stamp).nanoseconds * 1e-9
         T_bc = corrected_camera(np.linalg.inv(T_ob) @ T_oc, self.camera_offset,   # base ← 컬러 렌즈
                                 self.camera_correction, self.mount_correction)
         R_bc, t_bc = T_bc[:3, :3], T_bc[:3, 3]
@@ -264,7 +317,9 @@ class LaneGridNode(Node):
             m = np.array(self.ms[-20:])
             st = (f'frames {self.frames} hits {w_n} yellow {len(y_odom)} '
                   f'walls {int(self.grid.wall.sum())} known {int(self.grid.known.sum())} '
-                  f's {self.grid.s:.2f}m ms avg {m.mean():.0f} max {m.max():.0f}'
+                  f's {self.grid.s:.2f}m ms avg {m.mean():.0f} max {m.max():.0f} '
+                  f'| 시간: 영상 도착 지연 {np.median(self.recv_age) if self.recv_age else 0:.2f}s '
+                  f'TF 지연 {self.tf_age:.2f}s 영상-TF {self.tf_lag:.2f}s'
                   + (' FINISH' if self.fd.confirmed else ''))
             self.status_pub.publish(String(data=st))
             self.get_logger().info(st)
