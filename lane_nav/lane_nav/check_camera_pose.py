@@ -5,7 +5,9 @@ URDF 의 카메라 자세가 틀리면 /lane_grid 의 벽이 통째로 어긋난
 
     ros2 run lane_nav check_camera_pose
     ros2 run lane_nav check_camera_pose --ros-args -p frames:=30
+    ros2 run lane_nav check_camera_pose --ros-args -p camera_correction_deg:="[1.2, -0.7]"
 
+차이가 크면 lane_nav.yaml 의 camera_correction_deg 에 넣을 값을 계산해 출력한다 (URDF 를 고치기 전 임시 보정).
 요(yaw, 좌우 방향)는 바닥 평면으로는 알 수 없다. 테이프를 로봇과 나란히 붙여 rviz 에서 확인한다.
 """
 import math
@@ -20,7 +22,7 @@ from sensor_msgs.msg import CameraInfo, Image
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from .core import ground
-from .ros_util import image_to_numpy, transform_to_matrix
+from .ros_util import image_to_numpy, lens_transform, transform_to_matrix
 
 
 def plane_pose(n_up, height):
@@ -53,6 +55,7 @@ class CheckCameraPose(Node):
         self.base_frame = p('base_frame', 'base_front').value
         self.optical_frame = p('optical_frame', 'head_camera_optical_frame').value
         self.camera_offset = np.array(p('camera_offset', [-0.0325, 0.0, -0.0023]).value, float)
+        self.correction = list(p('camera_correction_deg', [0.0, 0.0]).value)
         self.frames = p('frames', 15).value
         self.roi = p('roi', [0.25, 0.75, 0.55, 0.95]).value      # 가로 / 세로 비율 [u0, u1, v0, v1]
         self.max_range = p('max_range', 2.0).value
@@ -61,6 +64,7 @@ class CheckCameraPose(Node):
         self.tf_buf = Buffer()
         self.tf_listener = TransformListener(self.tf_buf, self)
         self.expected = None
+        self.T_raw = None               # base ← optical_frame (URDF TF, 보정 전)
         self.create_subscription(CameraInfo, self.info_topic, self.on_info,
                                  qos_profile_sensor_data)
         self.create_subscription(Image, self.depth_topic, self.on_depth, qos_profile_sensor_data)
@@ -82,19 +86,38 @@ class CheckCameraPose(Node):
         self.pts.append(d * sub[ok][:, None])
         if self.expected is None:
             try:
-                T = transform_to_matrix(self.tf_buf.lookup_transform(
+                self.T_raw = transform_to_matrix(self.tf_buf.lookup_transform(
                     self.base_frame, self.optical_frame, Time.from_msg(msg.header.stamp),
                     timeout=Duration(seconds=0.2)))
-                T_off = np.eye(4)
-                T_off[:3, 3] = self.camera_offset
-                T = T @ T_off
-                n_up = T[:3, :3].T @ np.array([0.0, 0.0, 1.0])     # base 위쪽 → 카메라 좌표
-                self.expected = plane_pose(n_up, T[2, 3])
+                self.expected = self.pose_with(self.correction)
             except TransformException as e:
                 self.get_logger().warn(f'TF {self.base_frame} ← {self.optical_frame} 실패: {e}',
                                        throttle_duration_sec=2.0)
         if len(self.pts) >= self.frames:
             self.report()
+
+    def pose_with(self, correction):
+        """URDF TF + 렌즈 오프셋 + 각도 보정 → 기대하는 (높이, 피치, 롤)."""
+        T = self.T_raw @ lens_transform(self.camera_offset, correction)
+        n_up = T[:3, :3].T @ np.array([0.0, 0.0, 1.0])         # base 위쪽 → 카메라 좌표
+        return plane_pose(n_up, T[2, 3])
+
+    def solve_correction(self, pitch, roll):
+        """측정 피치·롤과 같아지는 보정값 [pitch, roll] (deg). 2변수 뉴턴법 (수치 미분)."""
+        c = np.array(self.correction, float)
+        target = np.array([pitch, roll])
+        for _ in range(8):
+            f0 = np.array(self.pose_with(c)[1:]) - target
+            if np.abs(f0).max() < 1e-3:
+                break
+            J = np.zeros((2, 2))
+            for k in range(2):
+                d = np.zeros(2)
+                d[k] = 0.01
+                step = (np.array(self.pose_with(c + d)[1:]) - np.array(self.pose_with(c)[1:]))
+                J[:, k] = step / 0.01
+            c = c - np.linalg.solve(J, f0)
+        return c
 
     def report(self):
         pts = np.vstack(self.pts)
@@ -114,6 +137,16 @@ class CheckCameraPose(Node):
                 '기준(대략): 높이 ±10 mm, 피치 ±0.5°, 롤 ±0.5° 안이면 OK. '
                 '피치 0.5° 틀리면 1 m 앞이 약 3 cm 어긋남',
             ]
+            if self.correction != [0.0, 0.0]:
+                lines.insert(3, f'(URDF 값에 camera_correction_deg {self.correction} 적용)')
+            if abs(pitch - ep) > 0.2 or abs(roll - er) > 0.2:
+                c = self.solve_correction(pitch, roll)
+                lines += [
+                    f'→ 보정값: camera_correction_deg: [{c[0]:.2f}, {c[1]:.2f}]   '
+                    '(config/lane_nav.yaml 의 lane_grid_node 에 넣기)',
+                    f'  확인: ros2 run lane_nav check_camera_pose --ros-args '
+                    f'-p camera_correction_deg:="[{c[0]:.2f}, {c[1]:.2f}]"',
+                ]
         else:
             lines.append('URDF 값: TF 를 못 받아 비교 못 함 (robot_state_publisher / pan_state_node 확인)')
         for ln in lines:

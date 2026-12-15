@@ -49,3 +49,19 @@ def planar_pose(m):
 def yaw_to_quat(yaw):
     """yaw → (x, y, z, w)."""
     return 0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0)
+
+
+def lens_transform(offset, correction_deg=(0.0, 0.0)):
+    """optical_frame(URDF) → 컬러 렌즈 4x4: 위치 offset (optical 좌표 m) + 장착 각도 보정.
+
+    correction_deg = [pitch, roll] (deg): optical x 축(오른쪽) 기준 회전, 광축(z) 기준 회전.
+    URDF 카메라 각도가 실제와 다를 때 check_camera_pose 가 계산해 준 값을 넣는다.
+    """
+    p, r = (math.radians(v) for v in correction_deg)
+    cp, sp, cr, sr = math.cos(p), math.sin(p), math.cos(r), math.sin(r)
+    rx = np.array([[1, 0, 0], [0, cp, -sp], [0, sp, cp]])
+    rz = np.array([[cr, -sr, 0], [sr, cr, 0], [0, 0, 1]])
+    m = np.eye(4)
+    m[:3, :3] = rx @ rz
+    m[:3, 3] = offset
+    return m

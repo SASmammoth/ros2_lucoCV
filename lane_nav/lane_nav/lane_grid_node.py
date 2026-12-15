@@ -34,7 +34,8 @@ from tf2_ros import Buffer, TransformException, TransformListener
 
 from .core import detect, finish, ground
 from .core.lane_grid import GridParams, LaneGrid
-from .ros_util import image_to_numpy, planar_pose, transform_to_matrix, yaw_to_quat
+from .ros_util import (image_to_numpy, lens_transform, planar_pose, transform_to_matrix,
+                       yaw_to_quat)
 
 
 class LaneGridNode(Node):
@@ -51,6 +52,8 @@ class LaneGridNode(Node):
         self.optical_frame = p('optical_frame', 'head_camera_optical_frame').value
         # optical_frame → 컬러 렌즈 [오른쪽, 아래, 앞] (m). box_pose 와 같은 값 (CAD + realsense2_description)
         self.camera_offset = np.array(p('camera_offset', [-0.0325, 0.0, -0.0023]).value, float)
+        # URDF 카메라 각도 보정 [pitch, roll] (deg). check_camera_pose 가 계산해 준 값
+        self.camera_correction = list(p('camera_correction_deg', [0.0, 0.0]).value)
         self.use_depth = p('use_depth', True).value
         self.depth_scale = p('depth_scale', 0.001).value
         self.sync_slop = p('sync_slop', 0.03).value
@@ -204,8 +207,7 @@ class LaneGridNode(Node):
             self.get_logger().warn(f'TF 실패 (영상 시각 기준): {e}', throttle_duration_sec=2.0)
             return
         self.last_proc = now
-        T_off = np.eye(4)
-        T_off[:3, 3] = self.camera_offset
+        T_off = lens_transform(self.camera_offset, self.camera_correction)
         T_bc = np.linalg.inv(T_ob) @ T_oc @ T_off           # base ← 컬러 렌즈
         R_bc, t_bc = T_bc[:3, :3], T_bc[:3, 3]
         pose = planar_pose(T_ob)
