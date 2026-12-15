@@ -30,7 +30,11 @@ lane_grid_node:
     yellow_h: [20, 35]
     yellow_s_min: 80
     yellow_v_min: 80
-    local_contrast: 0               # 고정 임계값으로 안 되면 20 정도부터
+    # HSV 흰색은 주변(local_win px 평균)보다 local_contrast 이상 밝아야 (0 이면 끔).
+    # 반사 속 카펫 무늬 점은 주변도 밝아 대비가 작음. 2026-12-16 bag 3개: 테이프 99.8% 유지,
+    # 반사 / 점검구 같은 너덜너덜한 덩어리 86% 제거 (창 61 은 가까운 테이프 폭보다 넓게)
+    local_contrast: 15
+    local_win: 61
     # 흰색 top-hat (detect.py): HSV 흰색 + "주변보다 밝은 좁은 띠". 2026-12-16 bag 에서 끊김 / 먼 쪽 놓침이 줄고
     # 반사 비친 바닥 무늬 오검출은 median 으로 없앰. 0 이면 끔
     tophat_win: 61                  # px, 흐려진 근거리 테이프 폭보다 넓게 (41 이면 근거리가 빠짐)
@@ -116,3 +120,5 @@ lane_path_node:
     # 2026-12-16 bag: 코너에서 짧은 경로로 목표가 +43 → -43° 로 뒤집히고, STOP 에서 가운데로 돌아가 출구를 다시 못 봄
     pan_min_path: 0.4              # 이 길이 이상인 경로로만 팬 목표를 바꿈 (STOP 중에는 마지막 목표 유지)
     pan_rate_deg: 90.0             # 팬 목표 변화 속도 제한 (deg/s)
+    pan_scan_after: 1.5            # STOP 이 이만큼(초) 이어지면 좌우 ±pan_limit 를 훑어 출구를 찾음 (0 = 끔)
+    pan_scan_rate_deg: 45.0        # 훑는 속도 (영상 흔들림 줄이려고 pan_rate 보다 느리게)

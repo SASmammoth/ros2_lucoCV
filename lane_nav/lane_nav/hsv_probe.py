@@ -30,7 +30,7 @@ SLIDERS = [  # (이름, 기본값, 최댓값)
     ('white_s_max', 60, 255), ('white_v_min', 180, 255),
     ('yellow_h_lo', 20, 179), ('yellow_h_hi', 35, 179),
     ('yellow_s_min', 80, 255), ('yellow_v_min', 80, 255),
-    ('roi_top_%', 0, 90), ('local_contrast', 0, 80),
+    ('roi_top_%', 0, 90), ('local_contrast', 15, 80),
     ('tophat_win', 61, 121), ('tophat_min', 30, 100), ('tophat_v_min', 140, 255),
 ]
 

@@ -72,6 +72,7 @@ class LaneGridNode(Node):
             yellow_s_min=p('yellow_s_min', 80).value,
             yellow_v_min=p('yellow_v_min', 80).value,
             local_contrast=p('local_contrast', 0).value,
+            local_win=p('local_win', 31).value,
             tophat_win=p('tophat_win', 0).value,
             tophat_min=p('tophat_min', 30).value,
             tophat_v_min=p('tophat_v_min', 140).value,

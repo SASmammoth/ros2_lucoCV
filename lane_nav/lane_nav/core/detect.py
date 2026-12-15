@@ -32,7 +32,7 @@ class DetectParams:
     yellow_v_min: int = 80
     open_px: int = 3                # 모폴로지 커널 (px)
     close_px: int = 5
-    # 국소 대비: 주변 바닥보다 이만큼 밝아야 흰색 (0 이면 끔). 고정 임계값으로 안 될 때 켠다
+    # 국소 대비: HSV 흰색은 주변(local_win 평균)보다 이만큼 밝아야 (0 이면 끔). 반사 속 바닥 무늬 점을 거름
     local_contrast: int = 0
     local_win: int = 31
     # 흰색 top-hat (0 이면 끔): 주변보다 tophat_min 이상 밝고, 채도 white_s_max 이하, V tophat_v_min 이상

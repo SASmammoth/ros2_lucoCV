@@ -75,6 +75,10 @@ class LanePathNode(Node):
         # 목표는 이 길이 이상인 경로로만 바꿈 (짧은 경로는 목표가 반대편으로 튀어 팬이 ±43° 를 오감, 2026-12-16 bag)
         self.pan_min_path = p('pan_min_path', 0.4).value
         self.pan_rate = math.radians(p('pan_rate_deg', 90.0).value)   # 목표 변화 속도 제한 (흔들림 / 시야 공백)
+        # STOP 이 이만큼 이어지면 팬으로 좌우 끝까지 훑어 코너 출구를 찾는다 (0 이면 안 함).
+        # 2026-12-16 bag: 90° 가까운 코너에서 출구가 시야(팬 +24°) 밖이라 경로가 짧은 채로 멈춤
+        self.pan_scan_after = p('pan_scan_after', 1.5).value
+        self.pan_scan_rate = math.radians(p('pan_scan_rate_deg', 45.0).value)   # 훑을 때는 천천히 (흔들림)
 
         self.state = IDLE
         self.reason = ''
@@ -90,6 +94,8 @@ class LanePathNode(Node):
         self.path_len = 0.0
         self.pan_hold = 0.0             # 마지막으로 좋은 경로에서 정한 팬 목표 (STOP 중에도 유지)
         self.pan_cmd = 0.0              # 속도 제한을 건 실제 발행 값
+        self.stop_since = None          # STOP 에 들어간 시각 (팬 훑기)
+        self.scan_dir = 0.0             # 훑는 방향 (+1 / -1, 0 = 안 훑는 중)
 
         self.tf_buf = Buffer()
         self.tf_listener = TransformListener(self.tf_buf, self)
@@ -150,6 +156,10 @@ class LanePathNode(Node):
                 self.get_logger().warn(text)
             else:
                 self.get_logger().info(text)
+        if state == STOP and self.state != STOP:
+            self.stop_since = time.monotonic()
+        elif state != STOP:
+            self.stop_since, self.scan_dir = None, 0.0
         self.state, self.reason = state, reason
 
     def robot_pose(self):
@@ -265,6 +275,8 @@ class LanePathNode(Node):
 
         - 목표는 RUN / FINISH 에서 길이 pan_min_path 이상인 경로로만 바꾼다
         - STOP 중에는 마지막 목표를 유지 (가운데로 돌리면 코너 출구를 다시 못 봐서 복귀 못 함, 2026-12-16 bag)
+        - STOP 이 pan_scan_after 넘게 이어지면 좌우 끝까지 훑는다 (마지막 목표 쪽부터). 로봇은 멈춰 있고
+          격자는 본 것을 기억하므로 출구가 한 번 보이면 경로가 살아나 RUN 으로 복귀
         - IDLE / DONE 이면 가운데. 발행 값은 pan_rate 로 속도 제한
         """
         if not self.pan_enable:
@@ -280,8 +292,16 @@ class LanePathNode(Node):
             px, py = self.pan_xy_tf or self.pan_xy
             yaw = math.atan2(lb[1] - py, lb[0] - px)          # base_front 기준 왼쪽 +
             self.pan_hold = float(np.clip(self.pan_sign * yaw, -self.pan_limit, self.pan_limit))
-        step = self.pan_rate / self.path_rate
-        self.pan_cmd += float(np.clip(self.pan_hold - self.pan_cmd, -step, step))
+        goal, rate = self.pan_hold, self.pan_rate
+        if self.state == STOP and self.stop_since is not None and self.pan_scan_after > 0 and \
+                time.monotonic() - self.stop_since > self.pan_scan_after:
+            if self.scan_dir == 0.0:
+                self.scan_dir = 1.0 if self.pan_hold >= 0 else -1.0
+            elif abs(self.pan_cmd - self.scan_dir * self.pan_limit) < 1e-3:
+                self.scan_dir = -self.scan_dir          # 끝에 닿으면 반대로
+            goal, rate = self.scan_dir * self.pan_limit, self.pan_scan_rate
+        step = rate / self.path_rate
+        self.pan_cmd += float(np.clip(goal - self.pan_cmd, -step, step))
         self.pan_pub.publish(Float64(data=self.pan_cmd))
 
     def publish_state(self, detail):
