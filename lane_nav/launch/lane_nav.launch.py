@@ -5,7 +5,7 @@
     ros2 launch lane_nav lane_nav.launch.py
 
 손목 카메라도 팀원 설정(컬러 640x480x15)으로 같이 띄운다 (GUI 영상 유지). 끄려면 wrist:=false.
-카메라 노출 / 화이트밸런스 고정: auto_exposure:=false exposure:=<값> auto_wb:=false white_balance:=<값>
+카메라 노출 / 화이트밸런스 고정: auto_exposure:=false exposure:=<값> gain:=<값> auto_wb:=false white_balance:=<값>
 
 pan: control = pan_node (모터를 /lane/pan_target 으로 돌림, 각도 발행) / state = pan_state_node (읽기만, 고정)
      / none = 이미 다른 노드가 각도를 발행할 때. U2D2 는 한 프로그램만 쓸 수 있음.
@@ -42,7 +42,8 @@ def cameras(context):
         '.camera.color.image_raw.compressed.jpeg_quality': JPEG_QUALITY,
     }
     if lc('auto_exposure') != 'true':
-        head['rgb_camera.exposure'] = int(lc('exposure'))
+        head['rgb_camera.exposure'] = int(lc('exposure'))      # 0.1 ms 단위 (70 = 7 ms)
+        head['rgb_camera.gain'] = int(lc('gain'))
     if lc('auto_wb') != 'true':
         head['rgb_camera.white_balance'] = float(lc('white_balance'))
     nodes.append(Node(package='realsense2_camera', executable='realsense2_camera_node',
@@ -74,7 +75,10 @@ def generate_launch_description():
         DeclareLaunchArgument('color_profile', default_value='848x480x15'),
         DeclareLaunchArgument('depth_profile', default_value='848x480x15'),
         DeclareLaunchArgument('auto_exposure', default_value='true'),
-        DeclareLaunchArgument('exposure', default_value='166'),
+        DeclareLaunchArgument('exposure', default_value='166',
+                              description='auto_exposure:=false 일 때. 0.1 ms 단위 (블러 줄이려면 50~100)'),
+        DeclareLaunchArgument('gain', default_value='64',
+                              description='auto_exposure:=false 일 때 (어두우면 올림, 최대 128)'),
         DeclareLaunchArgument('auto_wb', default_value='true'),
         DeclareLaunchArgument('white_balance', default_value='4600'),
         DeclareLaunchArgument('pan', default_value='control',
