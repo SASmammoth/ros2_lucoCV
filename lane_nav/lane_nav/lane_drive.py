@@ -16,7 +16,8 @@
     /lane/state 가
       RUN / FINISH      → 경로를 계속 보냄
       STOP              → 목표 취소(정지)하고 기다림. hold_timeout 넘게 이어지면 실패
-      DONE              → 목표 취소, succeeded
+      DONE              → 목표 취소, succeeded. reset_on_finish 면 lane_path_node 정지(IDLE)
+                          + lane_grid_node 격자 초기화 (벽 / 본 칸 / 출발 벽 / 노란 선): 다음 출발은 처음부터
     제어기가 목표를 거부/중단하면(충돌 예상, 진행 없음) retry_delay 뒤 다시. 중단이 clear_time 동안 없으면 정상으로 봄.
     중단이 hold_timeout 넘게 이어지면 실패 (장애물이 비키길 기다림)
 
@@ -73,6 +74,8 @@ class LaneDrive(Node):
         self.controller_id = p('controller_id', 'LaneFollow').value
         self.goal_checker_id = p('goal_checker_id', '').value
         self.path_node = p('lane_path_node', 'lane_path_node').value
+        self.grid_node = p('lane_grid_node', 'lane_grid_node').value
+        self.reset_on_finish = p('reset_on_finish', True).value   # 완주(DONE)하면 경로 / 격자 초기화
         self.send_rate = p('send_rate', 2.0).value              # 새 경로로 목표를 바꾸는 주기 (Hz)
         self.path_timeout = p('path_timeout', 1.0).value        # 경로가 이만큼 안 오면 정지
         self.hold_timeout = p('hold_timeout', 15.0).value       # lane STOP 이 이만큼 이어지면 실패
@@ -100,6 +103,7 @@ class LaneDrive(Node):
         self.follow = ActionClient(self, FollowPath, self.action_name)
         self.path_start = self.create_client(Trigger, f'/{self.path_node}/start')
         self.path_stop = self.create_client(Trigger, f'/{self.path_node}/stop')
+        self.grid_reset = self.create_client(Trigger, f'/{self.grid_node}/reset')
         self.arm_release = self.create_client(Trigger, arm_rel) if arm_rel else None
         self.arm_acquire = self.create_client(Trigger, arm_acq) if arm_acq else None
         self.js_pub = self.create_publisher(JointState, '/joint_states', 10) \
@@ -250,7 +254,9 @@ class LaneDrive(Node):
 
         st = self.lane_state
         if st == 'DONE':
-            self.end('succeeded', stop_path=False)
+            if self.reset_on_finish:
+                self.reset_lane()
+            self.end('succeeded', stop_path=self.reset_on_finish)
             return
         if st == 'IDLE':
             self.end('failed: lane_path_node 가 멈춤 (IDLE)', warn=True)
@@ -276,6 +282,14 @@ class LaneDrive(Node):
         if t - self.last_send >= 1.0 / self.send_rate:
             self.send_goal()
         self.status('finishing' if st == 'FINISH' else 'running')
+
+    def reset_lane(self):
+        """격자 초기화 (lane_path_node 정지는 end 가 함). 서비스가 없으면 경고만."""
+        if self.grid_reset.service_is_ready():
+            self.grid_reset.call_async(Trigger.Request())
+            self.get_logger().info('완주: 차선 격자 / 경로 초기화')
+        else:
+            self.get_logger().warn(f'완주했지만 {self.grid_reset.srv_name} 없음: 격자 초기화 못 함')
 
     # ---------------- 팬 / 팔 ----------------
     def tick_prepare(self, t):

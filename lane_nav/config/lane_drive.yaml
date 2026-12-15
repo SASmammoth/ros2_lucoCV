@@ -197,3 +197,4 @@
     retry_delay: 1.0
     clear_time: 3.0                   # 제어기 중단(장애물 등)이 이만큼 없으면 막힘 풀림. 막힘이 hold_timeout 넘으면 실패
     flip_yaw: true
+    reset_on_finish: true             # 완주(DONE)하면 lane_path_node 정지 + lane_grid_node 격자 초기화
