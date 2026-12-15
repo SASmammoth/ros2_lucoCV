@@ -11,18 +11,22 @@ pan (카메라 팬)
          bringup pan_fixed:=false 필요. 팔이 U2D2 를 쥐고 있으면 arm_release_service / arm_acquire_service 로
          풀고 다시 잡는다 (팀 팔 드라이버에 기능이 생기면). 팔 mock 이면 서비스 없이 됨
 use_lidar : 라이다 점군(/fastlio2/body_cloud_nav)이 있을 때만 true (bringup with_nav:=true)
+
+두 include 는 각각 독립 범위(GroupAction scoped)로: launch 인자는 같은 범위에서 공유돼서, lane_nav.launch.py 의
+params(lane_nav.yaml) 가 drive.launch.py 의 params 기본값(lane_drive.yaml)을 덮었음 (2026-12-16, 제어기 미설정)
 """
 import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PythonExpression
 
 
 def generate_launch_description():
-    launch_dir = os.path.join(get_package_share_directory('lane_nav'), 'launch')
+    share = get_package_share_directory('lane_nav')
+    launch_dir, config_dir = os.path.join(share, 'launch'), os.path.join(share, 'config')
     pan = LaunchConfiguration('pan')
     is_node = PythonExpression(["'true' if '", pan, "' == 'node' else 'false'"])
     return LaunchDescription([
@@ -31,14 +35,19 @@ def generate_launch_description():
         DeclareLaunchArgument('arm_release_service', default_value=''),
         DeclareLaunchArgument('arm_acquire_service', default_value=''),
         DeclareLaunchArgument('wrist', default_value='true', description='손목 카메라도 (팀원 설정)'),
-        IncludeLaunchDescription(
+        DeclareLaunchArgument('cameras', default_value='true',
+                              description='false: 카메라 없이 (노트북 시험)'),
+        GroupAction(scoped=True, actions=[IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(launch_dir, 'lane_nav.launch.py')),
-            launch_arguments={'pan': 'none', 'wrist': LaunchConfiguration('wrist')}.items()),
-        IncludeLaunchDescription(
+            launch_arguments={'pan': 'none', 'wrist': LaunchConfiguration('wrist'),
+                              'cameras': LaunchConfiguration('cameras'),
+                              'params': os.path.join(config_dir, 'lane_nav.yaml')}.items())]),
+        GroupAction(scoped=True, actions=[IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(launch_dir, 'drive.launch.py')),
-            launch_arguments={'use_lidar': LaunchConfiguration('use_lidar'),
+            launch_arguments={'params': os.path.join(config_dir, 'lane_drive.yaml'),
+                              'use_lidar': LaunchConfiguration('use_lidar'),
                               'pan_mode': pan, 'pan_fixed_publish': is_node,
                               'arm_release_service': LaunchConfiguration('arm_release_service'),
                               'arm_acquire_service': LaunchConfiguration('arm_acquire_service'),
-                              }.items()),
+                              }.items())]),
     ])
