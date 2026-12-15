@@ -34,7 +34,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 
 from .core import detect, finish, ground
 from .core.lane_grid import GridParams, LaneGrid
-from .ros_util import (image_to_numpy, lens_transform, planar_pose, transform_to_matrix,
+from .ros_util import (corrected_camera, image_to_numpy, planar_pose, transform_to_matrix,
                        yaw_to_quat)
 
 
@@ -54,6 +54,8 @@ class LaneGridNode(Node):
         self.camera_offset = np.array(p('camera_offset', [-0.0325, 0.0, -0.0023]).value, float)
         # URDF 카메라 각도 보정 [pitch, roll] (deg). check_camera_pose 가 계산해 준 값
         self.camera_correction = list(p('camera_correction_deg', [0.0, 0.0]).value)
+        # pan 축(마운트) 기울기 보정 [base x, base y] (deg). pan 각도에 따라 바뀌는 오차. check_camera_pose 가 계산
+        self.mount_correction = list(p('mount_correction_deg', [0.0, 0.0]).value)
         self.use_depth = p('use_depth', True).value
         self.depth_scale = p('depth_scale', 0.001).value
         self.sync_slop = p('sync_slop', 0.03).value
@@ -207,8 +209,8 @@ class LaneGridNode(Node):
             self.get_logger().warn(f'TF 실패 (영상 시각 기준): {e}', throttle_duration_sec=2.0)
             return
         self.last_proc = now
-        T_off = lens_transform(self.camera_offset, self.camera_correction)
-        T_bc = np.linalg.inv(T_ob) @ T_oc @ T_off           # base ← 컬러 렌즈
+        T_bc = corrected_camera(np.linalg.inv(T_ob) @ T_oc, self.camera_offset,   # base ← 컬러 렌즈
+                                self.camera_correction, self.mount_correction)
         R_bc, t_bc = T_bc[:3, :3], T_bc[:3, 3]
         pose = planar_pose(T_ob)
 

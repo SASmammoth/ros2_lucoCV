@@ -65,3 +65,26 @@ def lens_transform(offset, correction_deg=(0.0, 0.0)):
     m[:3, :3] = rx @ rz
     m[:3, 3] = offset
     return m
+
+
+def mount_rotation(correction_deg=(0.0, 0.0)):
+    """pan 축(마운트) 기울기 보정 3x3: base 프레임 x 축, y 축 기준 회전 [deg].
+
+    pan 회전축이 수직에서 기울었거나 로봇 몸체가 바닥에 대해 기울어 있으면, pan 각도에 따라 카메라 롤·피치
+    오차가 바뀐다. 이 회전을 base 기준으로 카메라 자세 앞에 곱한다 (R_bc ← M · R_bc). check_camera_pose 가 계산.
+    """
+    a, b = (math.radians(v) for v in correction_deg)
+    ca, sa, cb, sb = math.cos(a), math.sin(a), math.cos(b), math.sin(b)
+    rx = np.array([[1, 0, 0], [0, ca, -sa], [0, sa, ca]])
+    ry = np.array([[cb, 0, sb], [0, 1, 0], [-sb, 0, cb]])
+    return rx @ ry
+
+
+def corrected_camera(T_base_optical, offset, camera_deg, mount_deg):
+    """URDF TF(base ← optical_frame) → 보정한 base ← 컬러 렌즈 4x4.
+
+    T = [M · R, t] · lens_transform(offset, camera_deg)   (M = mount_rotation(mount_deg), 위치는 그대로)
+    """
+    T = T_base_optical.copy()
+    T[:3, :3] = mount_rotation(mount_deg) @ T[:3, :3]
+    return T @ lens_transform(offset, camera_deg)

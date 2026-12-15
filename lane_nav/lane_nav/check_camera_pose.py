@@ -1,16 +1,23 @@
 """카메라 장착 확인: 정렬 깊이로 바닥 평면을 맞춰 카메라 높이 · 피치 · 롤을 재고 URDF(TF) 값과 비교한다.
 
 URDF 의 카메라 자세가 틀리면 /lane_grid 의 벽이 통째로 어긋난다 → 2단계에서 가장 먼저 확인.
-로봇을 평평한 바닥에 두고, 화면 아래쪽에 바닥만 보이게(물건·테이프 없어도 됨) 한 뒤 실행.
+로봇을 평평한 바닥에 두고, 카메라 앞과 양옆 1 m 를 비운 뒤 실행 (테이프는 있어도 됨).
 
-    ros2 run lane_nav check_camera_pose
-    ros2 run lane_nav check_camera_pose --ros-args -p frames:=30
-    ros2 run lane_nav check_camera_pose --ros-args -p camera_correction_deg:="[1.2, -0.7]"
+pan 을 pan_sweep_deg 각도들로 돌려 가며 잰다 (pan_node 가 떠 있어야 함, /lane/pan_target 으로 명령).
+pan 에 따라 롤이 바뀌면 pan 축(또는 몸체)이 기운 것 → 두 가지 보정을 함께 맞춰 출력한다.
+  camera_correction_deg [pitch, roll]  카메라가 브래킷에 비뚤게 붙은 것 (카메라와 같이 돈다)
+  mount_correction_deg  [x, y]         pan 축 / 몸체 기울기 (base 기준, pan 과 상관없이 고정)
+→ config/lane_nav.yaml 의 lane_grid_node 에 넣는다. URDF 를 실제 값으로 고치면 둘 다 0 으로.
 
-차이가 크면 lane_nav.yaml 의 camera_correction_deg 에 넣을 값을 계산해 출력한다 (URDF 를 고치기 전 임시 보정).
+    ros2 run lane_nav check_camera_pose                                  # pan −40°, 0°, +40°
+    ros2 run lane_nav check_camera_pose --ros-args -p pan_sweep_deg:="[0.0]"     # pan 안 돌림
+    ros2 run lane_nav check_camera_pose --ros-args -p camera_correction_deg:="[a, b]" \\
+        -p mount_correction_deg:="[c, d]"                                # 넣은 값으로 다시 확인
+
 요(yaw, 좌우 방향)는 바닥 평면으로는 알 수 없다. 테이프를 로봇과 나란히 붙여 rviz 에서 확인한다.
 """
 import math
+import time
 
 import numpy as np
 import rclpy
@@ -19,10 +26,11 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image
+from std_msgs.msg import Float64
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from .core import ground
-from .ros_util import image_to_numpy, lens_transform, transform_to_matrix
+from .ros_util import corrected_camera, image_to_numpy, transform_to_matrix
 
 
 def plane_pose(n_up, height):
@@ -45,6 +53,45 @@ def robust_plane(pts, iters=3, tol=0.01):
     return r, keep
 
 
+def expected_pose(T_raw, offset, camera_deg, mount_deg):
+    """URDF TF + 보정 → 기대하는 (높이, 피치, 롤)."""
+    T = corrected_camera(T_raw, offset, camera_deg, mount_deg)
+    n_up = T[:3, :3].T @ np.array([0.0, 0.0, 1.0])             # base 위쪽 → 카메라 좌표
+    return plane_pose(n_up, T[2, 3])
+
+
+def fit_corrections(samples, offset, x0, use_mount):
+    """측정들에 맞는 보정 [cam_pitch, cam_roll, mount_x, mount_y] (deg). 가우스-뉴턴 (수치 미분).
+
+    samples: [(T_raw, 측정 피치, 측정 롤), ...]. use_mount=False 면 카메라 보정 2개만.
+    반환: (x, 잔차 최대 deg)
+    """
+    idx = [0, 1, 2, 3] if use_mount else [0, 1]
+    x = np.array(x0, float)
+    if not use_mount:
+        x[2:] = 0.0
+
+    def resid(v):
+        out = []
+        for T_raw, mp, mr in samples:
+            _, ep, er = expected_pose(T_raw, offset, v[:2], v[2:])
+            out += [ep - mp, er - mr]
+        return np.array(out)
+
+    for _ in range(15):
+        r0 = resid(x)
+        J = np.zeros((len(r0), len(idx)))
+        for c, k in enumerate(idx):
+            d = np.zeros(4)
+            d[k] = 0.01
+            J[:, c] = (resid(x + d) - r0) / 0.01
+        step = np.linalg.lstsq(J, -r0, rcond=None)[0]
+        x[idx] += step
+        if np.abs(step).max() < 1e-4:
+            break
+    return x, float(np.abs(resid(x)).max())
+
+
 class CheckCameraPose(Node):
     def __init__(self):
         super().__init__('check_camera_pose')
@@ -55,102 +102,122 @@ class CheckCameraPose(Node):
         self.base_frame = p('base_frame', 'base_front').value
         self.optical_frame = p('optical_frame', 'head_camera_optical_frame').value
         self.camera_offset = np.array(p('camera_offset', [-0.0325, 0.0, -0.0023]).value, float)
-        self.correction = list(p('camera_correction_deg', [0.0, 0.0]).value)
+        self.camera_deg = list(p('camera_correction_deg', [0.0, 0.0]).value)
+        self.mount_deg = list(p('mount_correction_deg', [0.0, 0.0]).value)
         self.frames = p('frames', 15).value
         self.roi = p('roi', [0.25, 0.75, 0.55, 0.95]).value      # 가로 / 세로 비율 [u0, u1, v0, v1]
         self.max_range = p('max_range', 2.0).value
+        self.sweep = list(p('pan_sweep_deg', [-40.0, 0.0, 40.0]).value)   # camera_pan_joint (시계 +)
+        self.settle = p('settle', 2.5).value
+        pan_topic = p('pan_topic', '/lane/pan_target').value
         self.K = None
-        self.pts = []
         self.tf_buf = Buffer()
         self.tf_listener = TransformListener(self.tf_buf, self)
-        self.expected = None
-        self.T_raw = None               # base ← optical_frame (URDF TF, 보정 전)
+        self.pan_pub = self.create_publisher(Float64, pan_topic, 10)
         self.create_subscription(CameraInfo, self.info_topic, self.on_info,
                                  qos_profile_sensor_data)
         self.create_subscription(Image, self.depth_topic, self.on_depth, qos_profile_sensor_data)
-        self.get_logger().info(f'{self.depth_topic} 에서 바닥 {self.frames} 프레임 모으는 중...')
+        self.step = 0
+        self.step_t = time.monotonic()
+        self.pts, self.T_raw = [], None
+        self.samples = []               # (pan°, T_raw, (높이, 피치, 롤), 잔차 mm)
+        self.checked_pan = False
+        self.create_timer(0.1, self.on_timer)
+        self.get_logger().info(f'pan {self.sweep}° 에서 각각 바닥 {self.frames} 프레임')
 
     def on_info(self, msg):
         self.K = np.array(msg.k, float).reshape(3, 3)
 
-    def on_depth(self, msg):
-        if self.K is None or len(self.pts) >= self.frames:
+    def on_timer(self):
+        if not self.checked_pan and time.monotonic() - self.step_t > 1.0:
+            self.checked_pan = True             # 구독자 발견에 시간이 걸려 1초 뒤 확인
+            if len(self.sweep) > 1 and self.pan_pub.get_subscription_count() == 0:
+                self.get_logger().warn('pan 목표 구독자 없음 (pan_node 확인). 지금 pan 으로만 잰다')
+                self.sweep = [float('nan')]
+        if self.step >= len(self.sweep):
             return
+        target = self.sweep[self.step]
+        if math.isfinite(target):
+            self.pan_pub.publish(Float64(data=math.radians(target)))   # 끊기면 pan_node 가 가운데로
+
+    def collecting(self):
+        return self.step < len(self.sweep) and time.monotonic() - self.step_t > self.settle
+
+    def on_depth(self, msg):
+        if self.K is None or not self.collecting():
+            return
+        if self.T_raw is None:
+            err = None
+            for stamp in (Time.from_msg(msg.header.stamp), Time()):    # 영상 시각, 안 되면 최신
+                try:
+                    self.T_raw = transform_to_matrix(self.tf_buf.lookup_transform(
+                        self.base_frame, self.optical_frame, stamp,
+                        timeout=Duration(seconds=0.2)))
+                    break
+                except TransformException as e:
+                    err = e
+            if self.T_raw is None:
+                self.get_logger().warn(f'TF {self.base_frame} ← {self.optical_frame} 실패: {err}',
+                                       throttle_duration_sec=2.0)
+                return
         z = image_to_numpy(msg).astype(np.float32) * 0.001
         H, W = z.shape
         u0, u1, v0, v1 = self.roi
-        sub = z[int(v0 * H):int(v1 * H):2, int(u0 * W):int(u1 * W):2]
         vv, uu = np.mgrid[int(v0 * H):int(v1 * H):2, int(u0 * W):int(u1 * W):2]
+        sub = z[vv, uu]
         ok = (sub > 0.1) & (sub < self.max_range)
-        d = ground.pixel_rays(uu[ok], vv[ok], self.K)
-        self.pts.append(d * sub[ok][:, None])
-        if self.expected is None:
-            try:
-                self.T_raw = transform_to_matrix(self.tf_buf.lookup_transform(
-                    self.base_frame, self.optical_frame, Time.from_msg(msg.header.stamp),
-                    timeout=Duration(seconds=0.2)))
-                self.expected = self.pose_with(self.correction)
-            except TransformException as e:
-                self.get_logger().warn(f'TF {self.base_frame} ← {self.optical_frame} 실패: {e}',
-                                       throttle_duration_sec=2.0)
+        self.pts.append(ground.pixel_rays(uu[ok], vv[ok], self.K) * sub[ok][:, None])
         if len(self.pts) >= self.frames:
-            self.report()
+            self.finish_step()
 
-    def pose_with(self, correction):
-        """URDF TF + 렌즈 오프셋 + 각도 보정 → 기대하는 (높이, 피치, 롤)."""
-        T = self.T_raw @ lens_transform(self.camera_offset, correction)
-        n_up = T[:3, :3].T @ np.array([0.0, 0.0, 1.0])         # base 위쪽 → 카메라 좌표
-        return plane_pose(n_up, T[2, 3])
-
-    def solve_correction(self, pitch, roll):
-        """측정 피치·롤과 같아지는 보정값 [pitch, roll] (deg). 2변수 뉴턴법 (수치 미분)."""
-        c = np.array(self.correction, float)
-        target = np.array([pitch, roll])
-        for _ in range(8):
-            f0 = np.array(self.pose_with(c)[1:]) - target
-            if np.abs(f0).max() < 1e-3:
-                break
-            J = np.zeros((2, 2))
-            for k in range(2):
-                d = np.zeros(2)
-                d[k] = 0.01
-                step = (np.array(self.pose_with(c + d)[1:]) - np.array(self.pose_with(c)[1:]))
-                J[:, k] = step / 0.01
-            c = c - np.linalg.solve(J, f0)
-        return c
-
-    def report(self):
+    def finish_step(self):
         pts = np.vstack(self.pts)
         r, keep = robust_plane(pts)
-        h, pitch, roll = plane_pose(r['normal'], r['height'])
         rms = float(np.sqrt(np.mean((pts[keep] @ r['normal'] + r['height']) ** 2)))
-        lines = [
-            '=== 카메라 장착 확인 (바닥 평면) ===',
-            f'점 {keep.sum()} / {len(pts)} 개 사용, 평면 잔차 {rms * 1000:.1f} mm',
-            f'측정: 높이 {h:.3f} m   피치 {pitch:.2f}°   롤 {roll:+.2f}°',
-        ]
-        if self.expected is not None:
-            eh, ep, er = self.expected
-            lines += [
-                f'URDF: 높이 {eh:.3f} m   피치 {ep:.2f}°   롤 {er:+.2f}°',
-                f'차이: 높이 {(h - eh) * 1000:+.0f} mm   피치 {pitch - ep:+.2f}°   롤 {roll - er:+.2f}°',
-                '기준(대략): 높이 ±10 mm, 피치 ±0.5°, 롤 ±0.5° 안이면 OK. '
-                '피치 0.5° 틀리면 1 m 앞이 약 3 cm 어긋남',
-            ]
-            if self.correction != [0.0, 0.0]:
-                lines.insert(3, f'(URDF 값에 camera_correction_deg {self.correction} 적용)')
-            if abs(pitch - ep) > 0.2 or abs(roll - er) > 0.2:
-                c = self.solve_correction(pitch, roll)
-                lines += [
-                    f'→ 보정값: camera_correction_deg: [{c[0]:.2f}, {c[1]:.2f}]   '
-                    '(config/lane_nav.yaml 의 lane_grid_node 에 넣기)',
-                    f'  확인: ros2 run lane_nav check_camera_pose --ros-args '
-                    f'-p camera_correction_deg:="[{c[0]:.2f}, {c[1]:.2f}]"',
-                ]
-        else:
-            lines.append('URDF 값: TF 를 못 받아 비교 못 함 (robot_state_publisher / pan_state_node 확인)')
-        for ln in lines:
-            self.get_logger().info(ln)
+        meas = plane_pose(r['normal'], r['height'])
+        pan = self.sweep[self.step]
+        self.samples.append((pan, self.T_raw, meas, rms * 1000))
+        self.get_logger().info(f'pan {pan:+.0f}°: 높이 {meas[0]:.3f} m  피치 {meas[1]:.2f}°  '
+                               f'롤 {meas[2]:+.2f}°  (잔차 {rms * 1000:.1f} mm)')
+        self.pts, self.T_raw = [], None
+        self.step += 1
+        self.step_t = time.monotonic()
+        if self.step >= len(self.sweep):
+            self.report()
+
+    def report(self):
+        off = self.camera_offset
+        log = self.get_logger().info
+        log('=== 카메라 장착 확인 (바닥 평면) ===')
+        if self.camera_deg != [0.0, 0.0] or self.mount_deg != [0.0, 0.0]:
+            log(f'(URDF 에 보정 적용: camera_correction_deg {self.camera_deg}, '
+                f'mount_correction_deg {self.mount_deg})')
+        worst = 0.0
+        for pan, T_raw, (h, mp, mr), _ in self.samples:
+            eh, ep, er = expected_pose(T_raw, off, self.camera_deg, self.mount_deg)
+            worst = max(worst, abs(mp - ep), abs(mr - er))
+            log(f'pan {pan:+4.0f}°  측정 높이 {h:.3f} 피치 {mp:6.2f} 롤 {mr:+.2f} | '
+                f'기대 {eh:.3f} {ep:6.2f} {er:+.2f} | 차이 {(h - eh) * 1000:+.0f} mm '
+                f'{mp - ep:+.2f}° {mr - er:+.2f}°')
+        log('기준(대략): 높이 ±10 mm, 피치 · 롤 ±0.5° 안이면 OK (피치 0.5° = 1 m 앞에서 약 3 cm)')
+        if worst <= 0.3:
+            log('→ 지금 설정으로 OK')
+            raise SystemExit
+        samples = [(T, m[1], m[2]) for _, T, m, _ in self.samples]
+        x0 = self.camera_deg + self.mount_deg
+        use_mount = len({round(s[0]) for s in self.samples if math.isfinite(s[0])}) >= 3
+        x, res = fit_corrections(samples, off, x0, False)
+        if use_mount:
+            xm, rm = fit_corrections(samples, off, x0, True)
+            log(f'카메라 보정만으로 맞추면 남는 오차 {res:.2f}° / pan 축 보정까지 하면 {rm:.2f}°')
+            if res - rm >= 0.2:                 # pan 축 보정이 도움이 될 때만 (아니면 단순한 쪽)
+                x, res = xm, rm
+        log(f'→ config/lane_nav.yaml (lane_grid_node) 에 넣을 값 (남는 오차 {res:.2f}°):')
+        log(f'    camera_correction_deg: [{x[0]:.2f}, {x[1]:.2f}]')
+        log(f'    mount_correction_deg: [{x[2]:.2f}, {x[3]:.2f}]')
+        log('  확인: ros2 run lane_nav check_camera_pose --ros-args '
+            f'-p camera_correction_deg:="[{x[0]:.2f}, {x[1]:.2f}]" '
+            f'-p mount_correction_deg:="[{x[2]:.2f}, {x[3]:.2f}]"')
         raise SystemExit
 
 
