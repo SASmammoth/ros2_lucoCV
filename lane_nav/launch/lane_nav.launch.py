@@ -9,8 +9,13 @@
 
 pan: control = pan_node (모터를 /lane/pan_target 으로 돌림, 각도 발행) / state = pan_state_node (읽기만, 고정)
      / none = 이미 다른 노드가 각도를 발행할 때. U2D2 는 한 프로그램만 쓸 수 있음.
+
+카메라 장착 보정: check_camera_pose 가 저장한 보정 파일(기본 ~/.ros/lane_nav/camera_calib.yaml)이 있으면
+lane_nav.yaml 다음에 읽어 camera_correction_deg / mount_correction_deg 를 덮어쓴다. calib:=<경로> 로 바꿈.
 """
 import os
+
+from lane_nav import calib as calib_file
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
@@ -60,6 +65,21 @@ def cameras(context):
     return nodes
 
 
+def grid_node(context):
+    """lane_grid_node: lane_nav.yaml 다음에 보정 파일 (있으면)."""
+    if LaunchConfiguration('grid').perform(context) != 'true':
+        return []
+    params = [LaunchConfiguration('params').perform(context)]
+    path = os.path.expanduser(LaunchConfiguration('calib').perform(context))
+    if os.path.isfile(path):
+        params.append(path)
+        print(f'[lane_nav] 카메라 보정 파일 적용: {path} {calib_file.load(path)}')
+    else:
+        print(f'[lane_nav] 카메라 보정 파일 없음 ({path}) -> lane_nav.yaml 값 사용')
+    return [Node(package='lane_nav', executable='lane_grid_node', output='screen',
+                 parameters=params)]
+
+
 def pan_is(mode):
     return IfCondition(PythonExpression(["'", LaunchConfiguration('pan'), f"' == '{mode}'"]))
 
@@ -85,6 +105,8 @@ def generate_launch_description():
                               description='control(pan_node) / state(pan_state_node) / none'),
         DeclareLaunchArgument('params',
                               default_value=os.path.join(share, 'config', 'lane_nav.yaml')),
+        DeclareLaunchArgument('calib', default_value=calib_file.default_path(),
+                              description='카메라 장착 보정 파일 (check_camera_pose 가 저장, 없으면 yaml 값)'),
         DeclareLaunchArgument('grid', default_value='true', description='lane_grid_node'),
         DeclareLaunchArgument('path', default_value='true', description='lane_path_node'),
         OpaqueFunction(function=cameras),
@@ -93,9 +115,7 @@ def generate_launch_description():
              condition=pan_is('control')),
         Node(package='luco_vision', executable='pan_state_node', output='screen',
              condition=pan_is('state')),
-        Node(package='lane_nav', executable='lane_grid_node', output='screen',
-             parameters=[LaunchConfiguration('params')],
-             condition=IfCondition(LaunchConfiguration('grid'))),
+        OpaqueFunction(function=grid_node),
         Node(package='lane_nav', executable='lane_path_node', output='screen',
              parameters=[LaunchConfiguration('params')],
              condition=IfCondition(LaunchConfiguration('path'))),

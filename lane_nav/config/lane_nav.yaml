@@ -9,8 +9,9 @@ lane_grid_node:
     base_frame: base_front          # front_drive 가 발행 (base_footprint 를 yaw 180°, 카메라 쪽이 +x)
     optical_frame: head_camera_optical_frame    # URDF (realsense frame_id 는 URDF 와 안 이어짐)
     camera_offset: [-0.0325, 0.0, -0.0023]      # optical_frame → 컬러 렌즈 (box_pose 와 같은 값)
-    # URDF 카메라 각도 보정 [pitch, roll] deg. ros2 run lane_nav check_camera_pose 가 계산해 줌.
-    # URDF(luco_description) 를 실제 값으로 고치면 [0, 0] 으로 되돌릴 것
+    # URDF 카메라 각도 보정 [pitch, roll] deg. ros2 run lane_nav check_camera_pose 가 재서
+    # ~/.ros/lane_nav/camera_calib.yaml 에 저장하면 launch 가 이 두 값을 그 파일 값으로 덮어씀 (아래는 파일이 없을 때).
+    # URDF(luco_description) 를 실제 값으로 고치면 [0, 0] 으로 되돌리고 보정 파일도 지울 것
     camera_correction_deg: [0.41, 0.76]         # 2026-12-15 실측 (pan −40/0/+40°, 남는 오차 0.10°)
     # pan 축(마운트) 기울기 보정 [base x, base y] deg. pan 을 돌리면 롤이 바뀔 때 (2026-12-15 실측 약 0.9°)
     mount_correction_deg: [-0.11, -0.97]

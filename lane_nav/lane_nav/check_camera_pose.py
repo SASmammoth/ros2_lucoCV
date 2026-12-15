@@ -7,18 +7,25 @@ pan 을 pan_sweep_deg 각도들로 돌려 가며 잰다 (pan_node 가 떠 있어
 pan 에 따라 롤이 바뀌면 pan 축(또는 몸체)이 기운 것 → 두 가지 보정을 함께 맞춰 출력한다.
   camera_correction_deg [pitch, roll]  카메라가 브래킷에 비뚤게 붙은 것 (카메라와 같이 돈다)
   mount_correction_deg  [x, y]         pan 축 / 몸체 기울기 (base 기준, pan 과 상관없이 고정)
-→ config/lane_nav.yaml 의 lane_grid_node 에 넣는다. URDF 를 실제 값으로 고치면 둘 다 0 으로.
+기대값은 지금 lane_grid_node 가 쓰는 보정(lane_nav.yaml 위에 보정 파일)을 적용한 값이다.
+→ 벗어나면 새 보정값을 보정 파일(calib.py, 기본 ~/.ros/lane_nav/camera_calib.yaml)에 자동 저장.
+  lane_nav.launch.py 가 다음 실행부터 읽는다. 한 번 더 실행하면 저장한 값으로 확인 ("지금 설정으로 OK").
+  저장 조건: pan 을 실제로 돌려 쟀고(두 보정을 가를 수 있음) 남는 오차 ≤ save_max_err. save:=false 면 출력만.
+URDF 를 실제 값으로 고치면 보정 파일을 지우고 yaml 값을 0 으로.
 
     ros2 run lane_nav check_camera_pose                                  # pan −40°, 0°, +40°
-    ros2 run lane_nav check_camera_pose --ros-args -p pan_sweep_deg:="[0.0]"     # pan 안 돌림
+    ros2 run lane_nav check_camera_pose --ros-args -p pan_sweep_deg:="[0.0]"     # pan 안 돌림 (저장 안 함)
+    ros2 run lane_nav check_camera_pose --ros-args -p save:=false        # 저장하지 않고 출력만
     ros2 run lane_nav check_camera_pose --ros-args -p camera_correction_deg:="[a, b]" \\
-        -p mount_correction_deg:="[c, d]"                                # 넣은 값으로 다시 확인
+        -p mount_correction_deg:="[c, d]"                                # 이 값을 기대값으로 확인
 
 요(yaw, 좌우 방향)는 바닥 평면으로는 알 수 없다. 테이프를 로봇과 나란히 붙여 rviz 에서 확인한다.
 """
 import math
+import os
 import time
 
+from ament_index_python.packages import get_package_share_directory
 import numpy as np
 import rclpy
 from rclpy.duration import Duration
@@ -30,6 +37,7 @@ from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import Float64
 from tf2_ros import Buffer, TransformException, TransformListener
 
+from . import calib
 from .core import ground
 from .ros_util import corrected_camera, image_to_numpy, transform_to_matrix
 
@@ -109,8 +117,17 @@ class CheckCameraPose(Node):
         self.base_frame = p('base_frame', 'base_front').value
         self.optical_frame = p('optical_frame', 'head_camera_optical_frame').value
         self.camera_offset = np.array(p('camera_offset', [-0.0325, 0.0, -0.0023]).value, float)
-        self.camera_deg = list(p('camera_correction_deg', [0.0, 0.0]).value)
-        self.mount_deg = list(p('mount_correction_deg', [0.0, 0.0]).value)
+        # 기대값 = lane_grid_node 가 지금 쓰는 보정 (lane_nav.yaml 위에 보정 파일). -p 로 주면 그 값
+        params_yaml = p('params_file', os.path.join(get_package_share_directory('lane_nav'),
+                                                    'config', 'lane_nav.yaml')).value
+        self.calib_file = p('calib_file', calib.default_path()).value
+        cur = calib.current(params_yaml, self.calib_file)
+        self.camera_deg = [float(v) for v in
+                           p('camera_correction_deg', cur['camera_correction_deg']).value]
+        self.mount_deg = [float(v) for v in
+                          p('mount_correction_deg', cur['mount_correction_deg']).value]
+        self.save = p('save', True).value
+        self.save_max_err = p('save_max_err', 0.3).value      # deg, 이보다 크게 남으면 저장 안 함
         self.frames = p('frames', 15).value
         self.roi = p('roi', [0.25, 0.75, 0.55, 0.95]).value      # 가로 / 세로 비율 [u0, u1, v0, v1]
         self.max_range = p('max_range', 2.0).value
@@ -208,9 +225,9 @@ class CheckCameraPose(Node):
         off = self.camera_offset
         log = self.get_logger().info
         log('=== 카메라 장착 확인 (바닥 평면) ===')
-        if self.camera_deg != [0.0, 0.0] or self.mount_deg != [0.0, 0.0]:
-            log(f'(URDF 에 보정 적용: camera_correction_deg {self.camera_deg}, '
-                f'mount_correction_deg {self.mount_deg})')
+        log(f'기대값 = URDF + 지금 보정 camera_correction_deg {self.camera_deg}, '
+            f'mount_correction_deg {self.mount_deg} '
+            f'(보정 파일 {"있음" if os.path.isfile(self.calib_file) else "없음"}: {self.calib_file})')
         worst = 0.0
         for pan, T_raw, (h, mp, mr), _ in self.samples:
             eh, ep, er = expected_pose(T_raw, off, self.camera_deg, self.mount_deg)
@@ -232,12 +249,28 @@ class CheckCameraPose(Node):
             log(f'카메라 보정만으로 맞추면 남는 오차 {res:.2f}° / pan 축 보정까지 하면 {rm:.2f}°')
             if res - rm >= 0.2:                 # pan 축 보정이 도움이 될 때만 (아니면 단순한 쪽)
                 x, res = xm, rm
-        log(f'→ config/lane_nav.yaml (lane_grid_node) 에 넣을 값 (남는 오차 {res:.2f}°):')
+        log(f'→ 새 보정값 (남는 오차 {res:.2f}°):')
         log(f'    camera_correction_deg: [{x[0]:.2f}, {x[1]:.2f}]')
         log(f'    mount_correction_deg: [{x[2]:.2f}, {x[3]:.2f}]')
-        log('  확인: ros2 run lane_nav check_camera_pose --ros-args '
-            f'-p camera_correction_deg:="[{x[0]:.2f}, {x[1]:.2f}]" '
-            f'-p mount_correction_deg:="[{x[2]:.2f}, {x[3]:.2f}]"')
+        why_not = None
+        if not self.save:
+            why_not = 'save:=false'
+        elif not use_mount:
+            why_not = ('pan 을 돌려 재지 않아 카메라 / pan 축 보정을 가를 수 없음 '
+                       '(pan_node 와 bringup pan_fixed:=false 로 다시)')
+        elif res > self.save_max_err:
+            why_not = f'남는 오차 {res:.2f}° > save_max_err {self.save_max_err}° (측정 확인: 바닥, 시야)'
+        if why_not:
+            self.get_logger().warn(f'저장 안 함: {why_not}')
+            log('  이 값으로 확인: ros2 run lane_nav check_camera_pose --ros-args '
+                f'-p camera_correction_deg:="[{x[0]:.2f}, {x[1]:.2f}]" '
+                f'-p mount_correction_deg:="[{x[2]:.2f}, {x[3]:.2f}]"')
+        else:
+            pans_txt = '/'.join(f'{a:+.0f}' for a in pans)
+            path = calib.save(self.calib_file, x[:2], x[2:],
+                              f'(pan {pans_txt}°, 남는 오차 {res:.2f}°)')
+            log(f'저장함: {path}  -> lane_nav.launch.py 를 다시 켜면 적용. '
+                '한 번 더 실행하면 이 값으로 확인')
         raise SystemExit
 
 
