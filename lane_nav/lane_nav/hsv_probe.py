@@ -31,6 +31,7 @@ SLIDERS = [  # (이름, 기본값, 최댓값)
     ('yellow_h_lo', 20, 179), ('yellow_h_hi', 35, 179),
     ('yellow_s_min', 80, 255), ('yellow_v_min', 80, 255),
     ('roi_top_%', 0, 90), ('local_contrast', 0, 80),
+    ('tophat_win', 61, 121), ('tophat_min', 30, 100), ('tophat_v_min', 140, 255),
 ]
 
 
@@ -41,7 +42,8 @@ def yaml_defaults(path):
             p = yaml.safe_load(f)['lane_grid_node']['ros__parameters']
     except (OSError, KeyError, TypeError, yaml.YAMLError):
         return {}
-    keys = ('white_s_max', 'white_v_min', 'yellow_s_min', 'yellow_v_min', 'local_contrast')
+    keys = ('white_s_max', 'white_v_min', 'yellow_s_min', 'yellow_v_min', 'local_contrast',
+            'tophat_win', 'tophat_min', 'tophat_v_min')
     out = {k: int(p[k]) for k in keys if k in p}
     if 'yellow_h' in p:
         out['yellow_h_lo'], out['yellow_h_hi'] = (int(v) for v in p['yellow_h'])
@@ -112,7 +114,8 @@ def main():
                 roi_top_ratio=g['roi_top_%'] / 100.0, white_s_max=g['white_s_max'],
                 white_v_min=g['white_v_min'], yellow_h=(g['yellow_h_lo'], g['yellow_h_hi']),
                 yellow_s_min=g['yellow_s_min'], yellow_v_min=g['yellow_v_min'],
-                local_contrast=g['local_contrast'])
+                local_contrast=g['local_contrast'], tophat_win=g['tophat_win'],
+                tophat_min=g['tophat_min'], tophat_v_min=g['tophat_v_min'])
             white, yellow = detect.color_masks(img, p)
             view = img.copy()
             view[white > 0] = (0, 255, 0)
@@ -132,6 +135,8 @@ def main():
             print(f"    yellow_h: [{g['yellow_h_lo']}, {g['yellow_h_hi']}]")
             print(f"    yellow_s_min: {g['yellow_s_min']}\n    yellow_v_min: {g['yellow_v_min']}")
             print(f"    local_contrast: {g['local_contrast']}")
+            print(f"    tophat_win: {g['tophat_win']}\n    tophat_min: {g['tophat_min']}")
+            print(f"    tophat_v_min: {g['tophat_v_min']}")
     cv2.destroyAllWindows()
     node.destroy_node()
     rclpy.try_shutdown()

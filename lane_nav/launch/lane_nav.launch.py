@@ -17,6 +17,7 @@ bag 재생 (노트북): ros2 bag play <bag> --clock ... 과 함께
     ros2 launch lane_nav lane_nav.launch.py cameras:=false pan:=none path:=false use_sim_time:=true
 """
 import os
+import tempfile
 
 from lane_nav import calib as calib_file
 
@@ -79,6 +80,13 @@ def grid_node(context):
         print(f'[lane_nav] 카메라 보정 파일 적용: {path} {calib_file.load(path)}')
     else:
         print(f'[lane_nav] 카메라 보정 파일 없음 ({path}) -> lane_nav.yaml 값 사용')
+    use_depth = LaunchConfiguration('use_depth').perform(context)
+    if use_depth in ('true', 'false'):              # 비우면 yaml 값
+        # dict 로 넘기면 /** (모든 노드) 로 저장돼, 노드 이름으로 적은 yaml 값에 밀림 → 이름을 적은 파일로
+        f = tempfile.NamedTemporaryFile('w', prefix='lane_nav_', suffix='.yaml', delete=False)
+        f.write(f'lane_grid_node:\n  ros__parameters:\n    use_depth: {use_depth}\n')
+        f.close()
+        params.append(f.name)
     return [Node(package='lane_nav', executable='lane_grid_node', output='screen',
                  parameters=params)]
 
@@ -112,6 +120,9 @@ def generate_launch_description():
                               description='카메라 장착 보정 파일 (check_camera_pose 가 저장, 없으면 yaml 값)'),
         DeclareLaunchArgument('use_sim_time', default_value='false',
                               description='true: bag 재생 시간(/clock) 사용 (ros2 bag play --clock)'),
+        DeclareLaunchArgument('use_depth', default_value='',
+                              description='true / false 로 lane_grid_node 의 use_depth 를 덮어씀 '
+                                          '(비우면 yaml). false = 깊이 없이 바닥 평면으로 투영'),
         DeclareLaunchArgument('grid', default_value='true', description='lane_grid_node'),
         DeclareLaunchArgument('path', default_value='true', description='lane_path_node'),
         SetParameter(name='use_sim_time', value=LaunchConfiguration('use_sim_time')),  # 아래 모든 노드

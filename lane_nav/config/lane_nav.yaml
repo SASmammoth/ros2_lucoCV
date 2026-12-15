@@ -31,6 +31,13 @@ lane_grid_node:
     yellow_s_min: 80
     yellow_v_min: 80
     local_contrast: 0               # 고정 임계값으로 안 되면 20 정도부터
+    # 흰색 top-hat (detect.py): HSV 흰색 + "주변보다 밝은 좁은 띠". 2026-12-16 bag 에서 끊김 / 먼 쪽 놓침이 줄고
+    # 반사 비친 바닥 무늬 오검출은 median 으로 없앰. 0 이면 끔
+    tophat_win: 61                  # px, 흐려진 근거리 테이프 폭보다 넓게 (41 이면 근거리가 빠짐)
+    tophat_min: 30                  # 주변 바닥보다 이만큼 밝아야
+    tophat_v_min: 140
+    median_px: 5                    # 바닥 무늬 지우기 (줄인 영상 기준. 안 하면 반사 비친 무늬가 잡힘)
+    tophat_scale: 0.5               # 절반 해상도로 계산 (약 3 ms. 1.0 이면 약 30 ms)
     max_line_width: 0.05
     min_blob_area: 0.002
     pixel_stride: 2

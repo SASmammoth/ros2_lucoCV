@@ -3,6 +3,14 @@
 순서: ROI 자르기 → HSV 이진화(흰색: S 낮고 V 높음 / 노란색: H 범위) → open(점 제거) → close(구멍 메우기)
      → (바닥 투영 뒤) 모양 필터: 실제 폭이 테이프보다 훨씬 굵은 덩어리, 너무 작은 덩어리는 버림.
 
+흰색 top-hat (tophat_win > 0): 고정 V 임계값은 조명이 고르지 않으면 먼 쪽 / 어두운 쪽 테이프를 놓치고,
+  반사로 바닥이 밝은 곳에서 끊긴다 (2026-12-16 bag lane_1216_0126). 그래서 HSV 흰색에 더해
+  "주변 바닥보다 tophat_min 이상 밝은 좁은 띠" 도 흰색으로 본다 (둘 중 하나면 흰색).
+  - 계산은 tophat_scale(0.5) 로 줄인 영상에서 (전체 해상도는 프레임당 약 30 ms, 절반이면 약 3 ms. 검출 95% 유지)
+  - 먼저 median(median_px, 줄인 영상 기준) 으로 바닥의 촘촘한 무늬를 지움 (안 하면 반사 비친 무늬가 잡힘)
+  - top-hat = V − opening(V, 원 tophat_win px): 창보다 좁고 밝은 것만 남음. 넓은 반사는 0 근처
+  - 창은 흐려진 근거리 테이프 폭보다 넓게 (848x480 원본 기준 61 px)
+
 카메라 노출과 화이트밸런스는 고정해야 한다 (realsense 파라미터). 임계값은 D435 영상으로 다시 잰다.
 """
 from dataclasses import dataclass
@@ -24,6 +32,12 @@ class DetectParams:
     # 국소 대비: 주변 바닥보다 이만큼 밝아야 흰색 (0 이면 끔). 고정 임계값으로 안 될 때 켠다
     local_contrast: int = 0
     local_win: int = 31
+    # 흰색 top-hat (0 이면 끔): 주변보다 tophat_min 이상 밝고, 채도 white_s_max 이하, V tophat_v_min 이상
+    tophat_win: int = 0
+    tophat_min: int = 30
+    tophat_v_min: int = 140
+    median_px: int = 5              # 줄인 영상 기준
+    tophat_scale: float = 0.5
     # 바닥 투영 뒤 모양 필터 (m)
     max_line_width: float = 0.05    # 이보다 굵은 덩어리는 버림 (테이프 2.4cm)
     min_blob_area: float = 0.002    # 이보다 작은 덩어리는 버림 (m², 예: 2.4cm x 8cm)
@@ -41,6 +55,8 @@ def color_masks(bgr, p: DetectParams):
     if p.local_contrast > 0:
         bg = cv2.blur(vv, (p.local_win, p.local_win))
         white &= vv.astype(np.int16) - bg.astype(np.int16) >= p.local_contrast
+    if p.tophat_win > 0:
+        white |= tophat_white(ss, vv, p)
     yellow = ((hh >= p.yellow_h[0]) & (hh <= p.yellow_h[1])
               & (ss >= p.yellow_s_min) & (vv >= p.yellow_v_min))
     out = []
@@ -53,6 +69,27 @@ def color_masks(bgr, p: DetectParams):
         m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, kc)
         out.append(m)
     return out[0], out[1]
+
+
+def tophat_white(ss, vv, p: DetectParams):
+    """주변 바닥보다 밝은 좁은 띠 (bool). 위 docstring 의 '흰색 top-hat'."""
+    h, w = vv.shape
+    sc = p.tophat_scale if 0.0 < p.tophat_scale < 1.0 else 1.0
+    if sc < 1.0:
+        size = (max(1, int(w * sc)), max(1, int(h * sc)))
+        vv = cv2.resize(vv, size, interpolation=cv2.INTER_AREA)
+        ss = cv2.resize(ss, size, interpolation=cv2.INTER_AREA)
+    k = p.median_px if p.median_px % 2 else p.median_px + 1
+    if k > 1:
+        vv, ss = cv2.medianBlur(vv, k), cv2.medianBlur(ss, k)
+    win = max(3, int(round(p.tophat_win * sc)) | 1)
+    ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (win, win))
+    # 가장자리 복제: 기본 경계값이면 화면 가장자리가 밝게 잡힘
+    th = cv2.morphologyEx(vv, cv2.MORPH_TOPHAT, ker, borderType=cv2.BORDER_REPLICATE)
+    m = ((th >= p.tophat_min) & (ss <= p.white_s_max) & (vv >= p.tophat_v_min)).astype(np.uint8)
+    if sc < 1.0:
+        m = cv2.resize(m, (w, h), interpolation=cv2.INTER_NEAREST)
+    return m > 0
 
 
 def mask_pixels(mask, stride=1):

@@ -80,9 +80,26 @@ rviz2
 
 ### 4. rosbag (이후 튜닝용)
 
+로봇 PC 에서 **압축 영상 토픽**으로 녹화한다. 원본 컬러 + 깊이를 한 녹화기로 받으면 깊이를 거의 놓친다
+(2026-12-16: 67 초에 깊이 1 장). 압축이면 20 초에 약 8 MB (원본은 약 200 MB).
+
 ```bash
-ros2 bag record -o lane_$(date +%m%d_%H%M) /head/camera/color/image_raw /head/camera/aligned_depth_to_color/image_raw /head/camera/color/camera_info /diff_drive_controller/odom /joint_states /tf /tf_static /lane/path /lane/state /lane/pan_target
+cd ~ && ros2 bag record -s mcap -o lane_$(date +%m%d_%H%M) /head/camera/color/image_raw/compressed /head/camera/aligned_depth_to_color/image_raw/compressedDepth /head/camera/color/camera_info /diff_drive_controller/odom /joint_states /tf /tf_static /lane/path /lane/state /lane/pan_target
 ```
+
+- 녹화 전에 `ros2 topic list | grep compressedDepth` 로 깊이 압축 토픽이 있는지 확인.
+- 10 초 먼저 찍고 `ros2 bag info` 로 깊이 / 컬러 개수 확인 (초당 13 / 9 정도면 정상).
+- 자동 노출이 어두우면 컬러가 9 fps 로 떨어지고 흔들림이 커짐 → `auto_exposure:=false exposure:=<값> gain:=<값>`.
+
+노트북에서 재생 (로봇 도메인 `lucoon` 없이). 녹화된 `/lane/*` 는 재생하지 않고 다시 계산한다.
+
+```bash
+ros2 launch lane_nav replay.launch.py bag:=~/bags/lane_XXXX compressed:=true
+ros2 launch lane_nav replay.launch.py bag:=~/bags/lane_XXXX_main use_depth:=false        # 깊이 없는 bag
+ros2 launch lane_nav replay.launch.py bag:=~/bags/a,~/bags/b                              # bag 여러 개
+```
+
+인자: `rate` (재생 속도), `start` (건너뛸 초), `path:=false` (격자만), `calib:=<보정 파일>`.
 
 ## 노트북에서 시험 (ROS 없이 / 로봇 없이)
 
