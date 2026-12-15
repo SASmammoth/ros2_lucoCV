@@ -1,0 +1,44 @@
+"""차선 주행 전체 (팀 luco_bringup 이 with_lane:=true 로 부름): 카메라 + 격자 + 경로 + 제어기 + lane_drive.
+
+노드는 모두 대기 상태로 뜨고, 태스크 플래너가 /lane_drive/start 를 부르면 출발한다
+(luco3dnav mission 과 같은 방식).
+
+    ros2 launch lane_nav lane_stack.launch.py      # 따로 켤 때 (bringup 은 with_cameras:=false)
+
+pan (카메라 팬)
+  none : 팬 안 씀. bringup 의 LucoPanFixed 가 0 도 (pan_fixed:=true). 팔과 같이 쓸 수 있음
+  node : 출발할 때만 lane_drive 가 pan_node 를 실행 (끝나면 끔). 그동안 lane_drive 가 camera_pan_joint = 0 발행.
+         bringup pan_fixed:=false 필요. 팔이 U2D2 를 쥐고 있으면 arm_release_service / arm_acquire_service 로
+         풀고 다시 잡는다 (팀 팔 드라이버에 기능이 생기면). 팔 mock 이면 서비스 없이 됨
+use_lidar : 라이다 점군(/fastlio2/body_cloud_nav)이 있을 때만 true (bringup with_nav:=true)
+"""
+import os
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration, PythonExpression
+
+
+def generate_launch_description():
+    launch_dir = os.path.join(get_package_share_directory('lane_nav'), 'launch')
+    pan = LaunchConfiguration('pan')
+    is_node = PythonExpression(["'true' if '", pan, "' == 'node' else 'false'"])
+    return LaunchDescription([
+        DeclareLaunchArgument('pan', default_value='none', description='none / node (위 설명)'),
+        DeclareLaunchArgument('use_lidar', default_value='true'),
+        DeclareLaunchArgument('arm_release_service', default_value=''),
+        DeclareLaunchArgument('arm_acquire_service', default_value=''),
+        DeclareLaunchArgument('wrist', default_value='true', description='손목 카메라도 (팀원 설정)'),
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(os.path.join(launch_dir, 'lane_nav.launch.py')),
+            launch_arguments={'pan': 'none', 'wrist': LaunchConfiguration('wrist')}.items()),
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(os.path.join(launch_dir, 'drive.launch.py')),
+            launch_arguments={'use_lidar': LaunchConfiguration('use_lidar'),
+                              'pan_mode': pan, 'pan_fixed_publish': is_node,
+                              'arm_release_service': LaunchConfiguration('arm_release_service'),
+                              'arm_acquire_service': LaunchConfiguration('arm_acquire_service'),
+                              }.items()),
+    ])

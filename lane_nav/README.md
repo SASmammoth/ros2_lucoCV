@@ -9,7 +9,8 @@
 | 2 | `lane_grid_node`: 로봇을 천천히 움직이며 rviz 로 차선 위치 확인 (자율 주행 없음) | 로봇 확인 (bag 재생으로 튜닝 중) |
 | 3 | `lane_path_node` + `pan_node`(luco_vision): 중심 경로·카메라 pan, rviz 확인 (자율 주행 없음) | 로봇 확인 (조이스틱 주행 bag) |
 | 4-1 | `lane_drive` + 전용 RPP 제어기 (`drive.launch.py`), `/lane_drive/start·status·cancel` | 로봇 자율 주행 확인 (2026-12-16) |
-| 4-2 | 충돌 방지: 지역 지도(라이다 옆·뒤 + 헤드 깊이 정면) + 전용 collision_monitor | bag 재생 + 가짜 장애물로 확인, 로봇 전 |
+| 4-2 | 충돌 방지: 지역 지도(라이다 옆·뒤 + 헤드 깊이 정면) + 전용 collision_monitor | 로봇 확인 (2026-12-16) |
+| 4-5 | 팀 bringup 통합(`with_lane`) + 태스크 플래너 `LANE_DRIVE`, 팬은 차선 주행 때만 | 노트북 시험, 로봇 전 |
 
 ## 로봇 구성 (팀원 코드 기준, 2026-12-15)
 
@@ -113,6 +114,35 @@ ros2 service call /lane_drive/cancel std_srvs/srv/Trigger      # 정지
 ```bash
 ros2 launch lane_nav replay.launch.py bag:=<bag> compressed:=true
 ros2 launch lane_nav drive.launch.py use_sim_time:=true cmd_out:=/lane/cmd_test use_lidar:=false
+```
+
+### 팀 bringup 통합 · 태스크 플래너 (4-5)
+
+팀 `luco_bringup` 에 `with_lane` 을 넣는 패치: `ros2_lucoCV/docs/patches/with_lane.patch` (`pan_fixed.patch` 적용 뒤).
+bringup 이 `lane_stack.launch.py` (카메라 + 격자 + 경로 + 제어기 + `lane_drive`) 를 대기 상태로 띄우고,
+태스크 플래너가 `LANE_DRIVE` 단계에서 `/lane_drive/start` 를 부른다 (3D 의 `mission.py` 와 같은 방식).
+
+| bringup 인자 | 기본 | 뜻 |
+|---|---|---|
+| `with_lane` | true | 차선 주행을 대기 상태로. 헤드(깊이 포함) + 손목 카메라도 이쪽이 띄움 (`with_cameras` 대신) |
+| `lane_pan` | none | `none`: 팬 0° 고정 (팔과 같이 씀) / `node`: 차선 주행 때만 `pan_node` |
+| `lane_arm_release_service`, `lane_arm_acquire_service` | 비움 | `lane_pan:=node` 에서 팔 U2D2 를 풀고 다시 잡는 서비스 (팀 팔 드라이버에 생기면) |
+
+`lane_pan:=node` 의 순서 (`lane_drive`): 출발 → [팔 해제] → `pan_node` 실행 → 주행 → 끝 / 취소 → 팬 가운데 →
+`pan_node` 종료 → [팔 다시 잡기] → 그 뒤에 `succeeded` / `failed` (다음 단계가 팔을 쓸 수 있게).
+`pan_node` 가 없는 동안은 `lane_drive` 가 `camera_pan_joint = 0` 을 발행 (bringup 이 `LucoPanFixed` 를 뺌).
+팔 드라이버는 실행 중에 U2D2 를 놓지 못하므로 (포트를 소멸자에서만 닫음), 팔 실물과 같이 쓰려면 팀 쪽 기능이 필요:
+
+- 팔 U2D2 해제 서비스 (Trigger): 팔 컨트롤러 / 하드웨어를 멈추고 **포트를 닫는다** (팔은 home 자세로 몸체에 얹힌 상태)
+- 팔 U2D2 다시 잡기 서비스 (Trigger): 포트를 다시 열고 팔 하드웨어 / 컨트롤러를 켠다
+- 해제 동안 `joint_state_broadcaster` 가 멈추지 않을 것 (바퀴 TF 가 끊기면 안 됨)
+
+```bash
+ros2 launch luco_bringup luco.launch.py                                   # 기본: 차선 주행 대기, 팬 고정
+ros2 launch luco_bringup luco.launch.py use_mock_arm:=true lane_pan:=node   # 팔 mock + 팬 사용
+ros2 service call /task_planner/step/lane_drive std_srvs/srv/Trigger       # 플래너로 차선 단계만
+ros2 topic echo /task_planner/state
+ros2 topic echo /lane_drive/status   # preparing -> starting -> running ... -> stopping -> succeeded | failed: ..
 ```
 
 ### rosbag (이후 튜닝용)

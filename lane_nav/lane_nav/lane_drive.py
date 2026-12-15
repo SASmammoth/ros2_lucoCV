@@ -19,8 +19,21 @@
       DONE              → 목표 취소, succeeded
     제어기가 목표를 거부/중단하면(충돌 예상, 진행 없음) retry_delay 뒤 다시. 중단이 clear_time 동안 없으면 정상으로 봄.
     중단이 hold_timeout 넘게 이어지면 실패 (장애물이 비키길 기다림)
+
+  팬 (pan_mode)
+    none : 팬을 건드리지 않음 (bringup 의 LucoPanFixed 가 0 도, 또는 lane_nav.launch.py 의 pan_node)
+    node : 출발할 때만 pan_node 를 실행하고 끝나면 끈다 (팔과 같은 U2D2 라 평소엔 못 켬)
+      출발: [arm_release_service 호출] → pan_node 실행 → 노드가 뜨면 lane_path_node 시작
+      끝  : 팬 가운데로 (pan_center_time) → pan_node 종료(SIGINT: 가운데 + 포트 닫음) → [arm_acquire_service]
+            → 그 뒤에 succeeded / failed 를 냄 (다음 단계가 팔을 쓸 수 있게)
+      pan_fixed_publish: pan_node 가 없는 동안 camera_pan_joint = 0 을 /joint_states 로
+                         (bringup pan_fixed:=false 일 때 LucoPanFixed 대신)
+    상태: waiting_start -> preparing -> starting -> ... -> stopping -> succeeded | failed: <이유>
 """
+import os
 import re
+import signal
+import subprocess
 import time
 
 from action_msgs.msg import GoalStatus
@@ -31,10 +44,13 @@ from rclpy.action import ActionClient
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
+from sensor_msgs.msg import JointState
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
-IDLE, STARTING, RUNNING = 'IDLE', 'STARTING', 'RUNNING'
+IDLE, PREPARE, STARTING, RUNNING, CLEANUP = 'IDLE', 'PREPARE', 'STARTING', 'RUNNING', 'CLEANUP'
+PAN_CMD = ['ros2', 'run', 'luco_vision', 'pan_node', '--ros-args',
+           '-p', 'target_topic:=/lane/pan_target']
 
 
 def flip_path(msg):
@@ -63,6 +79,17 @@ class LaneDrive(Node):
         self.retry_delay = p('retry_delay', 1.0).value
         self.clear_time = p('clear_time', 3.0).value         # 이만큼 중단이 없으면 막힘 풀림
         self.flip = p('flip_yaw', True).value
+        # 팬 / 팔 (위 docstring)
+        self.pan_mode = p('pan_mode', 'none').value
+        self.pan_cmd = list(p('pan_node_cmd', PAN_CMD).value)
+        self.pan_node_name = p('pan_node_name', 'pan_node').value
+        self.pan_start_timeout = p('pan_start_timeout', 10.0).value
+        self.pan_center_time = p('pan_center_time', 1.0).value
+        self.pan_fixed_publish = p('pan_fixed_publish', False).value
+        self.pan_joint = p('pan_joint', 'camera_pan_joint').value
+        self.arm_timeout = p('arm_service_timeout', 10.0).value
+        arm_rel = p('arm_release_service', '').value
+        arm_acq = p('arm_acquire_service', '').value
 
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.status_pub = self.create_publisher(String, '/lane_drive/status', latched)
@@ -73,6 +100,14 @@ class LaneDrive(Node):
         self.follow = ActionClient(self, FollowPath, self.action_name)
         self.path_start = self.create_client(Trigger, f'/{self.path_node}/start')
         self.path_stop = self.create_client(Trigger, f'/{self.path_node}/stop')
+        self.arm_release = self.create_client(Trigger, arm_rel) if arm_rel else None
+        self.arm_acquire = self.create_client(Trigger, arm_acq) if arm_acq else None
+        self.js_pub = self.create_publisher(JointState, '/joint_states', 10) \
+            if self.pan_fixed_publish else None
+        self.pan_proc = None            # 실행 중인 pan_node (subprocess)
+        self.arm_released = False
+        self.step, self.step_t, self.step_fut = '', 0.0, None
+        self.final = None               # CLEANUP 뒤에 낼 (상태, warn)
 
         self.mode = IDLE
         self.lane_state, self.lane_text = '', ''
@@ -89,9 +124,12 @@ class LaneDrive(Node):
         self.start_t = 0.0
         self.last_status = None
         self.create_timer(0.1, self.tick)
+        if self.js_pub is not None:
+            self.create_timer(0.1, self.publish_fixed_pan)
         self.status('waiting_start')
         self.get_logger().info(f'{self.action_name} ({self.controller_id}) 로 /lane/path 를 따라감. '
-                               f'{"/lane_drive/start 를 기다림" if self.wait_start else "켜자마자 출발"}')
+                               f'{"/lane_drive/start 를 기다림" if self.wait_start else "켜자마자 출발"}, '
+                               f'팬 {self.pan_mode}, 팔 해제 {arm_rel or "안 함"}')
 
     @staticmethod
     def now():
@@ -120,9 +158,12 @@ class LaneDrive(Node):
         if self.mode != IDLE:
             res.success, res.message = False, '이미 실행 중'
             return res
-        missing = [n for n, ok in ((self.action_name, self.follow.server_is_ready()),
-                                   (self.path_start.srv_name, self.path_start.service_is_ready()))
-                   if not ok]
+        need = [(self.action_name, self.follow.server_is_ready()),
+                (self.path_start.srv_name, self.path_start.service_is_ready())]
+        for cli in (self.arm_release, self.arm_acquire):
+            if cli is not None:
+                need.append((cli.srv_name, cli.service_is_ready()))
+        missing = [n for n, ok in need if not ok]
         if missing:
             res.success, res.message = False, f'없음: {", ".join(missing)}'
             self.status(f'failed: {res.message}', warn=True)
@@ -135,27 +176,51 @@ class LaneDrive(Node):
         if self.mode == IDLE:
             res.success, res.message = True, '실행 중 아님'
             return res
+        if self.mode == CLEANUP:
+            res.success, res.message = True, '이미 정리 중'
+            return res
         self.end('failed: 취소됨', warn=True)
         res.success, res.message = True, '취소'
         return res
 
     # ---------------- 상태 ----------------
     def begin(self):
-        self.mode = STARTING
-        self.start_t = self.now()
         self.path, self.path_t = None, -1e9
         self.hold_since, self.aborts, self.retry_at = None, 0, 0.0
         self.block_since, self.last_abort = None, -1e9
         self.lane_state = ''
+        if self.arm_release is None and self.pan_mode != 'node':
+            self.go_starting()
+            return
+        self.mode = PREPARE
+        self.status('preparing')
+        if self.arm_release is not None:
+            self.set_step('arm', self.arm_release.call_async(Trigger.Request()))
+        else:
+            self.spawn_pan()
+
+    def go_starting(self):
+        self.mode = STARTING
+        self.start_t = self.now()
         self.status('starting')
         self.path_start.call_async(Trigger.Request())
+
+    def set_step(self, step, fut=None):
+        self.step, self.step_t, self.step_fut = step, self.now(), fut
 
     def end(self, text, warn=False, stop_path=True):
         self.cancel_goal()
         if stop_path and self.path_stop.service_is_ready():
             self.path_stop.call_async(Trigger.Request())
-        self.mode = IDLE
-        self.status(text, warn)
+        if self.pan_proc is None and not self.arm_released:
+            self.mode = IDLE
+            self.status(text, warn)
+            return
+        # 팬 가운데 → pan_node 종료 → 팔 다시 잡기 → 그 뒤에 최종 상태 (tick_cleanup)
+        self.mode = CLEANUP
+        self.final = (text, warn)
+        self.status('stopping')
+        self.set_step('center' if self.pan_proc is not None else 'pan_exit')
 
     def tick(self):
         t = self.now()
@@ -164,6 +229,16 @@ class LaneDrive(Node):
                     and self.path_start.service_is_ready():
                 self.wait_start = True          # 한 번만
                 self.begin()
+            return
+        if self.mode == PREPARE:
+            self.tick_prepare(t)
+            return
+        if self.mode == CLEANUP:
+            self.tick_cleanup(t)
+            return
+        if self.pan_proc is not None and self.pan_proc.poll() is not None:
+            self.pan_proc = None
+            self.end('failed: pan_node 가 꺼짐 (U2D2 / 모터 확인)', warn=True)
             return
         if self.mode == STARTING:
             if self.lane_state in ('RUN', 'FINISH'):
@@ -201,6 +276,90 @@ class LaneDrive(Node):
         if t - self.last_send >= 1.0 / self.send_rate:
             self.send_goal()
         self.status('finishing' if st == 'FINISH' else 'running')
+
+    # ---------------- 팬 / 팔 ----------------
+    def tick_prepare(self, t):
+        if self.step == 'arm':
+            if self.step_fut.done():
+                r = self.step_fut.result()
+                if r is None or not r.success:
+                    self.end(f'failed: 팔 포트 해제 실패 ({getattr(r, "message", "응답 없음")})',
+                             warn=True, stop_path=False)
+                    return
+                self.arm_released = True
+                if self.pan_mode == 'node':
+                    self.spawn_pan()
+                else:
+                    self.go_starting()
+            elif t - self.step_t > self.arm_timeout:
+                self.end('failed: 팔 포트 해제 응답 없음', warn=True, stop_path=False)
+        elif self.step == 'pan':
+            if self.pan_proc.poll() is not None:
+                self.pan_proc = None
+                self.end('failed: pan_node 가 바로 꺼짐 (U2D2 를 다른 프로그램이 쓰는지 확인)',
+                         warn=True, stop_path=False)
+            elif self.pan_node_name in [n for n, _ in self.get_node_names_and_namespaces()]:
+                self.go_starting()
+            elif t - self.step_t > self.pan_start_timeout:
+                self.end(f'failed: pan_node 가 {self.pan_start_timeout:.0f}초 안에 안 뜸',
+                         warn=True, stop_path=False)
+
+    def spawn_pan(self):
+        self.get_logger().info('pan_node 실행: ' + ' '.join(self.pan_cmd))
+        self.pan_proc = subprocess.Popen(self.pan_cmd, start_new_session=True)
+        self.set_step('pan')
+
+    def stop_pan(self, sig=signal.SIGINT):
+        if self.pan_proc is not None and self.pan_proc.poll() is None:
+            try:
+                os.killpg(self.pan_proc.pid, sig)
+            except ProcessLookupError:
+                pass
+
+    def tick_cleanup(self, t):
+        if self.step == 'center':               # lane_path_node 가 멈추면 팬 목표 0 → 가운데로
+            if t - self.step_t > self.pan_center_time:
+                self.stop_pan()
+                self.set_step('pan_exit')
+        elif self.step == 'pan_exit':
+            if self.pan_proc is not None and self.pan_proc.poll() is None:
+                if t - self.step_t > 5.0:
+                    self.stop_pan(signal.SIGKILL)
+                return
+            self.pan_proc = None
+            if self.arm_released and self.arm_acquire is not None:
+                self.set_step('arm', self.arm_acquire.call_async(Trigger.Request()))
+            else:
+                self.arm_released = False
+                self.finish_cleanup()
+        elif self.step == 'arm':
+            ok = None
+            if self.step_fut.done():
+                r = self.step_fut.result()
+                ok = r is not None and r.success
+            elif t - self.step_t > self.arm_timeout:
+                ok = False
+            if ok is None:
+                return
+            self.arm_released = False
+            if not ok:
+                self.final = ('failed: 팔 포트 다시 잡기 실패 (팔 확인)', True)
+            self.finish_cleanup()
+
+    def finish_cleanup(self):
+        self.mode = IDLE
+        text, warn = self.final or ('failed: 정리', True)
+        self.final = None
+        self.status(text, warn)
+
+    def publish_fixed_pan(self):
+        """pan_node 가 없는 동안 camera_pan_joint = 0 (카메라 TF 가 끊기지 않게, LucoPanFixed 대신)."""
+        if self.pan_proc is not None:
+            return
+        m = JointState()
+        m.header.stamp = self.get_clock().now().to_msg()
+        m.name, m.position = [self.pan_joint], [0.0]
+        self.js_pub.publish(m)
 
     # ---------------- 제어기 ----------------
     def send_goal(self):
@@ -271,6 +430,12 @@ def main():
         pass
     finally:
         node.cancel_goal()
+        if node.pan_proc is not None:          # 같이 끈다 (가운데 + 포트 닫음)
+            node.stop_pan()
+            try:
+                node.pan_proc.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                node.stop_pan(signal.SIGKILL)
         node.destroy_node()
         rclpy.try_shutdown()
 

@@ -38,7 +38,11 @@ def nodes(context):
     over = (f'/lane/lifecycle_manager:\n  ros__parameters:\n    node_names: {managed}\n'
             f'/lane/collision_monitor:\n  ros__parameters:\n'
             f'    lidar.enabled: {"true" if use_lidar else "false"}\n'
-            f'/lane_drive:\n  ros__parameters:\n    wait_start: {lc("wait_start")}\n')
+            f'/lane_drive:\n  ros__parameters:\n    wait_start: {lc("wait_start")}\n'
+            f'    pan_mode: {lc("pan_mode")}\n'
+            f'    pan_fixed_publish: {lc("pan_fixed_publish")}\n'
+            f'    arm_release_service: "{lc("arm_release_service")}"\n'
+            f'    arm_acquire_service: "{lc("arm_acquire_service")}"\n')
     f = tempfile.NamedTemporaryFile('w', prefix='lane_drive_', suffix='.yaml', delete=False)
     f.write(over)
     f.close()
@@ -57,7 +61,7 @@ def nodes(context):
                         name='collision_monitor', namespace='lane', output='screen',
                         parameters=files, remappings=[('cmd_vel_safe', lc('cmd_out'))]))
     print(f'[drive] 충돌 감시 {"켬" if use_cm else "끔"}, 라이다 {"씀" if use_lidar else "안 씀"}, '
-          f'명령 -> {lc("cmd_out")}')
+          f'명령 -> {lc("cmd_out")}, 팬 {lc("pan_mode")}')
     return out
 
 
@@ -75,6 +79,15 @@ def generate_launch_description():
                               description='false: 라이다 점군이 없을 때 (bringup with_nav:=false)'),
         DeclareLaunchArgument('wait_start', default_value='true',
                               description='true: /lane_drive/start 를 기다림 / false: 켜자마자 출발'),
+        DeclareLaunchArgument('pan_mode', default_value='none',
+                              description='none: 팬 안 건드림 / node: 출발할 때만 pan_node 실행 (lane_drive)'),
+        DeclareLaunchArgument('pan_fixed_publish', default_value='false',
+                              description='true: pan_node 가 없을 때 camera_pan_joint = 0 발행 '
+                                          '(bringup pan_fixed:=false 일 때)'),
+        DeclareLaunchArgument('arm_release_service', default_value='',
+                              description='출발 전에 부를 팔 U2D2 해제 서비스 (Trigger). 비우면 안 부름'),
+        DeclareLaunchArgument('arm_acquire_service', default_value='',
+                              description='끝난 뒤 부를 팔 U2D2 다시 잡기 서비스 (Trigger)'),
         DeclareLaunchArgument('use_sim_time', default_value='false',
                               description='bag 재생 (replay.launch.py 와 같이)'),
         SetParameter(name='use_sim_time', value=LaunchConfiguration('use_sim_time')),
