@@ -113,3 +113,6 @@ lane_path_node:
     pan_limit_deg: 43.0
     pan_sign: -1.0                 # camera_pan_joint 는 위에서 볼 때 시계 방향 +
     pan_xy: [0.268, 0.008]         # TF 를 못 받을 때 pan 축 위치 (base_front)
+    # 2026-12-16 bag: 코너에서 짧은 경로로 목표가 +43 → -43° 로 뒤집히고, STOP 에서 가운데로 돌아가 출구를 다시 못 봄
+    pan_min_path: 0.4              # 이 길이 이상인 경로로만 팬 목표를 바꿈 (STOP 중에는 마지막 목표 유지)
+    pan_rate_deg: 90.0             # 팬 목표 변화 속도 제한 (deg/s)

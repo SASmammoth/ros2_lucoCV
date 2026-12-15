@@ -72,6 +72,9 @@ class LanePathNode(Node):
         self.pan_limit = math.radians(p('pan_limit_deg', 43.0).value)
         self.pan_sign = p('pan_sign', -1.0).value          # URDF camera_pan_joint: 위에서 시계 방향 +
         self.pan_xy = tuple(p('pan_xy', [0.268, 0.008]).value)   # TF 를 못 받을 때 (base_front)
+        # 목표는 이 길이 이상인 경로로만 바꿈 (짧은 경로는 목표가 반대편으로 튀어 팬이 ±43° 를 오감, 2026-12-16 bag)
+        self.pan_min_path = p('pan_min_path', 0.4).value
+        self.pan_rate = math.radians(p('pan_rate_deg', 90.0).value)   # 목표 변화 속도 제한 (흔들림 / 시야 공백)
 
         self.state = IDLE
         self.reason = ''
@@ -84,6 +87,9 @@ class LanePathNode(Node):
         self.short_t = 0.0
         self.good_n = 0
         self.pan_xy_tf = None
+        self.path_len = 0.0
+        self.pan_hold = 0.0             # 마지막으로 좋은 경로에서 정한 팬 목표 (STOP 중에도 유지)
+        self.pan_cmd = 0.0              # 속도 제한을 건 실제 발행 값
 
         self.tf_buf = Buffer()
         self.tf_listener = TransformListener(self.tf_buf, self)
@@ -124,6 +130,7 @@ class LanePathNode(Node):
         self.walls_cli.call_async(Trigger.Request())
         self.path, self.finish = None, None
         self.leak_n, self.short_t, self.good_n = 0, 0.0, 0
+        self.pan_hold = 0.0
         self.set_state(RUN, '시작')
         res.success, res.message = True, '출발 가상 벽 요청, RUN'
         return res
@@ -218,6 +225,7 @@ class LanePathNode(Node):
             ok = self.leak_n < self.leak_frames
             if not ok:
                 self.stop(f'새는 것 {self.leak_n}회 연속 (maxD {r.max_d:.2f} m)')
+        self.path_len = plen                # 이번 주기 경로 길이 (실패면 0 → 팬 목표 유지)
         if self.finish is None or self.state == RUN:
             self.short_t = self.short_t + 1.0 / self.path_rate if plen < self.min_path_len else 0.0
             if self.short_t >= self.short_path_time:
@@ -253,20 +261,28 @@ class LanePathNode(Node):
         self.path_pub.publish(m)
 
     def publish_pan(self, pose):
-        """경로를 따라 pan_look 앞 점 방향 → camera_pan_joint 각도. 경로가 없으면 가운데."""
+        """경로를 따라 pan_look 앞 점 방향 → camera_pan_joint 각도.
+
+        - 목표는 RUN / FINISH 에서 길이 pan_min_path 이상인 경로로만 바꾼다
+        - STOP 중에는 마지막 목표를 유지 (가운데로 돌리면 코너 출구를 다시 못 봐서 복귀 못 함, 2026-12-16 bag)
+        - IDLE / DONE 이면 가운데. 발행 값은 pan_rate 로 속도 제한
+        """
         if not self.pan_enable:
             return
-        target = 0.0
-        if pose is not None and self.path is not None and len(self.path) > 1 and \
-                self.state in (RUN, FINISH):
+        if self.state in (IDLE, DONE):
+            self.pan_hold = 0.0
+        elif pose is not None and self.path is not None and len(self.path) > 1 and \
+                self.state in (RUN, FINISH) and self.path_len >= self.pan_min_path:
             seg = np.hypot(*np.diff(self.path[:, :2], axis=0).T)
             s = np.concatenate([[0.0], np.cumsum(seg)])
             look = self.path[min(int(np.searchsorted(s, self.pan_look)), len(self.path) - 1), :2]
             lb = ground.se2_inverse_apply(*pose, [look])[0]
             px, py = self.pan_xy_tf or self.pan_xy
             yaw = math.atan2(lb[1] - py, lb[0] - px)          # base_front 기준 왼쪽 +
-            target = float(np.clip(self.pan_sign * yaw, -self.pan_limit, self.pan_limit))
-        self.pan_pub.publish(Float64(data=target))
+            self.pan_hold = float(np.clip(self.pan_sign * yaw, -self.pan_limit, self.pan_limit))
+        step = self.pan_rate / self.path_rate
+        self.pan_cmd += float(np.clip(self.pan_hold - self.pan_cmd, -step, step))
+        self.pan_pub.publish(Float64(data=self.pan_cmd))
 
     def publish_state(self, detail):
         self.state_pub.publish(String(data=f'{self.state} {detail}'))
