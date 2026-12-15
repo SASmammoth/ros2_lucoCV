@@ -25,5 +25,5 @@ ros2 launch box_pose box_pose.launch.py
 ## 시험
 
 ```bash
-python3 -m pytest -q test
+cd ~/ros2_lucoCV/src/dev/box_pose && python3 -m pytest -q test
 ```

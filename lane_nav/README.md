@@ -87,8 +87,8 @@ ros2 bag record -o lane_$(date +%m%d_%H%M) /head/camera/color/image_raw /head/ca
 ## 노트북에서 시험 (ROS 없이 / 로봇 없이)
 
 ```bash
-cd ~/ros2_lucoCV/src/lane_nav && python3 -m pytest test/test_core.py -q
-python3 ../dev/lane_nav/tools/sim_track.py --noise --runs 20      # 폐루프 시뮬레이션, 그림은 ~/ros2_lucoCV/lane_sim_out/
+cd ~/ros2_lucoCV/src/dev/lane_nav && python3 -m pytest test/test_core.py -q
+python3 tools/sim_track.py --noise --runs 20      # 폐루프 시뮬레이션, 그림은 ~/ros2_lucoCV/lane_sim_out/
 ```
 
 
