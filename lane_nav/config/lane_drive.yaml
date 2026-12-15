@@ -5,7 +5,11 @@
 #   - allow_reversing: true      카메라 쪽(정면) = base_footprint 뒤쪽 → RPP 기준으로는 후진으로 달림
 #   - use_rotate_to_heading: false  차로 안 제자리 회전 금지 (대각선 0.74 m > 차로 폭, 명세)
 #   - 저속 (desired_linear_vel 0.15), 짧은 lookahead (sim_track 0.35)
-# 4-1 단계: 지역 지도에 센서 층이 아직 없음 (차선 벽 / 라이다 / 헤드 깊이는 4-2 에서 추가)
+# 4-2 충돌 방지 (실제 물체만. 차선은 lane_path_node 가 경로로 피함):
+#   지역 지도 STVL = 라이다(옆 · 뒤, /fastlio2/body_cloud_nav) + 헤드 깊이(정면, /lane/obstacles), 1 초 뒤 사라짐
+#   -> RPP use_collision_detection: 경로를 따라가면 1 초 안에 외형이 물체에 닿을 것 같으면 멈춤
+#   /lane/collision_monitor (마지막 안전장치): 1.2 초 안에 닿을 것 같으면 감속 / 정지 -> cmd_out
+#   라이다는 bringup with_nav:=true (FAST-LIO + body_filter) 일 때만. 없으면 drive.launch.py use_lidar:=false
 
 /lane/controller_server:
   ros__parameters:
@@ -71,16 +75,115 @@
     resolution: 0.02                    # /lane_grid 와 같게
     # 몸체 외형 (팀 nav2.yaml 과 같음. +x = 라이다 쪽, 카메라 쪽은 -0.37)
     footprint: "[[0.31, 0.23], [0.31, -0.23], [-0.37, -0.23], [-0.37, 0.23]]"
-    plugins: ["inflation_layer"]
+    plugins: ["stvl_layer", "inflation_layer"]
+    # STVL: 칸(voxel)이 voxel_decay 초 뒤 저절로 사라짐 (헤드 깊이는 지울 방법이 없어 시간으로만 지움)
+    stvl_layer:
+      plugin: "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
+      enabled: true
+      voxel_decay: 1.0
+      decay_model: 0                    # 0 = 선형
+      voxel_size: 0.05
+      track_unknown_space: true
+      mark_threshold: 0
+      update_footprint_enabled: true
+      combination_method: 1
+      origin_z: 0.0
+      publish_voxel_map: false
+      transform_tolerance: 0.3
+      mapping_mode: false
+      map_save_duration: 60.0
+      observation_sources: lidar_mark lidar_clear depth_mark
+      lidar_mark:                       # 팀 nav2.yaml 과 같은 점군 (몸체 + 0.2 m 상자 안 점 제거됨)
+        data_type: PointCloud2
+        topic: /fastlio2/body_cloud_nav
+        sensor_frame: velodyne
+        marking: true
+        clearing: false
+        obstacle_range: 3.0
+        min_obstacle_height: 0.2
+        max_obstacle_height: 0.65
+        expected_update_rate: 0.0
+        observation_persistence: 0.0
+        inf_is_valid: false
+        filter: "passthrough"
+        voxel_min_points: 0
+        clear_after_reading: true
+      lidar_clear:
+        enabled: true
+        data_type: PointCloud2
+        topic: /fastlio2/body_cloud_nav
+        sensor_frame: velodyne
+        marking: false
+        clearing: true
+        min_z: 0.5
+        max_z: 5.0
+        vertical_fov_angle: 0.523
+        vertical_fov_padding: 0.05
+        horizontal_fov_angle: 6.29
+        decay_acceleration: 5.0
+        model_type: 1
+      depth_mark:                       # lane_grid_node 가 헤드 깊이에서 고른 바닥 위 점 (base_front)
+        data_type: PointCloud2
+        topic: /lane/obstacles
+        marking: true
+        clearing: false
+        obstacle_range: 2.0
+        min_obstacle_height: 0.0        # 이미 바닥 위 6 cm 이상만
+        max_obstacle_height: 0.8
+        expected_update_rate: 0.0
+        observation_persistence: 0.0
+        inf_is_valid: false
+        filter: "passthrough"
+        voxel_min_points: 0
+        clear_after_reading: true
     inflation_layer:
       plugin: "nav2_costmap_2d::InflationLayer"
       cost_scaling_factor: 4.0
       inflation_radius: 0.25            # 외형 내접 반경(0.24) 이상 (Nav2 권장)
+    always_send_full_costmap: true
+
+# 마지막 안전장치 (팀 nav2.yaml 의 collision_monitor 와 같은 방식). 입력 = 제어기 cmd_vel_raw, 출력 cmd_vel_safe
+# (drive.launch.py 가 cmd_vel_safe 를 cmd_out 으로 리맵). 라이다를 안 쓰면 launch 가 lidar.enabled: false 로
+/lane/collision_monitor:
+  ros__parameters:
+    enable_stamped_cmd_vel: true
+    base_frame_id: base_footprint
+    odom_frame_id: odom
+    cmd_vel_in_topic: cmd_vel_raw
+    cmd_vel_out_topic: cmd_vel_safe
+    state_topic: collision_monitor_state
+    transform_tolerance: 0.3
+    source_timeout: 1.0
+    base_shift_correction: true
+    stop_pub_timeout: 2.0
+    polygons: ["FootprintApproach"]
+    FootprintApproach:
+      type: "polygon"
+      action_type: "approach"
+      footprint_topic: /lane/local_costmap/published_footprint
+      time_before_collision: 1.2
+      simulation_time_step: 0.1
+      min_points: 4
+      visualize: false
+      enabled: true
+    observation_sources: ["lidar", "depth"]
+    lidar:
+      type: "pointcloud"
+      topic: /fastlio2/body_cloud_nav
+      min_height: 0.15
+      max_height: 0.8
+      enabled: true
+    depth:
+      type: "pointcloud"
+      topic: /lane/obstacles
+      min_height: 0.04
+      max_height: 0.8
+      enabled: true
 
 /lane/lifecycle_manager:
   ros__parameters:
     autostart: true
-    node_names: ["controller_server"]
+    node_names: ["controller_server", "collision_monitor"]   # drive.launch.py 가 덮어씀
     bond_timeout: 4.0
 
 /lane_drive:
@@ -92,5 +195,5 @@
     path_timeout: 1.0
     hold_timeout: 15.0
     retry_delay: 1.0
-    max_aborts: 5
+    clear_time: 3.0                   # 제어기 중단(장애물 등)이 이만큼 없으면 막힘 풀림. 막힘이 hold_timeout 넘으면 실패
     flip_yaw: true

@@ -29,7 +29,9 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
-from std_msgs.msg import String
+from sensor_msgs.msg import PointCloud2
+from sensor_msgs_py import point_cloud2
+from std_msgs.msg import Header, String
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 
@@ -108,6 +110,16 @@ class LaneGridNode(Node):
             min_angle_deg=p('finish_min_angle', 60.0).value,
             confirm_frames=p('finish_frames', 5).value))
         self.debug_quality = p('debug_jpeg_quality', 70).value
+        # 정면 장애물 (4-2): 헤드 깊이에서 바닥보다 높은 점 → /lane/obstacles (PointCloud2, base_frame).
+        # 라이다는 카메라 쪽 약 60° 가 팔에 가려 정면을 못 봄. 지역 지도 / collision_monitor 가 씀
+        self.obst_enable = p('obstacle_enable', True).value
+        self.obst_stride = p('obstacle_stride', 6).value              # 픽셀 솎기
+        self.obst_h_min = p('obstacle_h_min', 0.06).value             # 바닥 위 (m), 거리² 비례로 더함
+        self.obst_h_k = p('obstacle_h_k', 0.02).value                 # h_min + k·dist² (깊이 오차)
+        self.obst_h_max = p('obstacle_h_max', 0.7).value
+        self.obst_range = p('obstacle_range', 2.0).value
+        # 로봇 몸체 상자 (base_frame, +x 카메라 쪽) 안 점은 버림: 카메라에 자기 몸이 보일 수 있음
+        self.obst_body = list(p('obstacle_body_box', [-0.36, 0.42, -0.28, 0.28]).value)
 
         self.grid = LaneGrid(self.gp)
         self.K = None
@@ -149,6 +161,8 @@ class LaneGridNode(Node):
         self.finish_pub = self.create_publisher(PoseStamped, '/lane/finish', 1)
         self.status_pub = self.create_publisher(String, '/lane/grid_status', 1)
         self.debug_pub = self.create_publisher(CompressedImage, '/lane/debug/image/compressed', 1)
+        self.obst_pub = self.create_publisher(PointCloud2, '/lane/obstacles', 2) \
+            if self.obst_enable else None
         self.create_service(Trigger, '~/reset', self.on_reset)
         self.create_service(Trigger, '~/start_walls', self.on_start_walls)
         self.create_timer(1.0, self.on_watchdog)
@@ -295,6 +309,9 @@ class LaneGridNode(Node):
                                        throttle_duration_sec=5.0)
                 depth_m = None
 
+        if self.obst_pub is not None and depth_m is not None:
+            self.publish_obstacles(color_msg.header.stamp, depth_m, R_bc, t_bc)
+
         white, yellow = detect.color_masks(bgr, self.dp)
         w_odom, w_n = self.mask_to_odom(white, depth_m, R_bc, t_bc, pose)
         y_odom, _ = self.mask_to_odom(yellow, depth_m, R_bc, t_bc, pose)
@@ -349,6 +366,13 @@ class LaneGridNode(Node):
         return (ground.se2_apply(*pose, xy) if len(xy) else np.zeros((0, 2))), len(xy)
 
     # ---------------- 발행 ----------------
+    def publish_obstacles(self, stamp, depth_m, R_bc, t_bc):
+        pts = ground.obstacle_points(depth_m, self.K, R_bc, t_bc, self.z_floor, self.obst_stride,
+                                     self.obst_h_min, self.obst_h_k, self.obst_h_max,
+                                     self.obst_range, self.obst_body)
+        header = Header(stamp=stamp, frame_id=self.base_frame)
+        self.obst_pub.publish(point_cloud2.create_cloud_xyz32(header, pts))
+
     def grid_msg(self, data, stamp):
         g = self.grid
         m = OccupancyGrid()

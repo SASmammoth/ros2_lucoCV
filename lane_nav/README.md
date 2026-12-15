@@ -8,8 +8,8 @@
 | 1 | ROS 없는 코어(`lane_nav/core/`) + 합성 트랙 시뮬레이션(`dev/lane_nav/tools/sim_track.py`) | 완료 |
 | 2 | `lane_grid_node`: 로봇을 천천히 움직이며 rviz 로 차선 위치 확인 (자율 주행 없음) | 로봇 확인 (bag 재생으로 튜닝 중) |
 | 3 | `lane_path_node` + `pan_node`(luco_vision): 중심 경로·카메라 pan, rviz 확인 (자율 주행 없음) | 로봇 확인 (조이스틱 주행 bag) |
-| 4-1 | `lane_drive` + 전용 RPP 제어기 (`drive.launch.py`), `/lane_drive/start·status·cancel` | bag 재생으로 명령 방향 확인, 로봇 주행 전 |
-| 4-2 | 지역 지도 층: 차선 벽, 라이다(옆·뒤), 헤드 깊이(정면) + 전용 collision_monitor | |
+| 4-1 | `lane_drive` + 전용 RPP 제어기 (`drive.launch.py`), `/lane_drive/start·status·cancel` | 로봇 자율 주행 확인 (2026-12-16) |
+| 4-2 | 충돌 방지: 지역 지도(라이다 옆·뒤 + 헤드 깊이 정면) + 전용 collision_monitor | bag 재생 + 가짜 장애물로 확인, 로봇 전 |
 
 ## 로봇 구성 (팀원 코드 기준, 2026-12-15)
 
@@ -79,7 +79,7 @@ rviz2
    `ros2 topic echo /lane/state` — `STOP` 이면 뒤에 이유가 붙는다 (새는 것 / 경로가 짧음 / 격자가 안 옴 / TF).
 4. 멈추기: `ros2 service call /lane_path_node/stop std_srvs/srv/Trigger`
 
-### 4단계: 주행 연결 (4-1, 로봇 PC)
+### 4단계: 주행 연결 (4-1 제어, 4-2 충돌 방지, 로봇 PC)
 
 ```
 /lane/path ─► lane_drive ─FollowPath─► /lane/controller_server (RPP LaneFollow) ─cmd_vel─► /drive_guard/cmd_vel
@@ -90,12 +90,19 @@ rviz2
 - 정면 = 카메라 쪽 = `base_footprint` 뒤쪽 → RPP `allow_reversing: true` (제어기 입장에선 후진), 제자리 회전 끔.
   `lane_drive` 가 경로 자세를 180° 돌려서 보낸다. 명령은 `base_footprint` 기준이라 `front_drive` 를 거치지 않고 `drive_guard` 로.
 - 처음엔 저속 (0.15 m/s). 조이스틱을 손에 쥐고 시작: 스틱을 움직이면 항상 조이스틱이 우선 (`drive_guard`).
-- 4-1 에는 지역 지도에 센서 층이 없다 (충돌 감시 없음). 트랙 위 장애물 없는 상태에서만.
+- 충돌 방지 (4-2, 실제 물체만. 차선은 경로가 피함):
+  - 헤드 깊이: `lane_grid_node` 가 바닥 위 6 cm ~ 70 cm 점을 `/lane/obstacles` 로 (몸체 상자 안 제외).
+    카메라가 45° 아래를 봐서 로봇 중심 약 0.43 ~ 0.7 m 앞 물체의 아랫부분만 보인다.
+  - 라이다: 팀 `/fastlio2/body_cloud_nav` (bringup `with_nav:=true` 일 때만). 카메라 쪽 약 60° 는 팔에 가려 안 보임.
+    라이다 없이 켤 때는 `drive.launch.py use_lidar:=false` (안 그러면 collision_monitor 가 멈출 수 있음).
+  - 지역 지도(STVL, 1 초 뒤 사라짐) → RPP 가 충돌 예상 시 멈춤. `/lane/collision_monitor` 가 1.2 초 안에 닿을 것
+    같으면 감속 · 정지. 막히면 `lane_drive` 는 `stopped:` 로 기다리고, 15 초 넘게 막히면 `failed`.
+  - bag + 가짜 고정 장애물: 로봇 앞면 약 15 cm 앞에서 정지, 지나간 뒤 다시 출발.
 
 ```bash
 ros2 launch luco_bringup luco.launch.py with_cameras:=false use_mock_arm:=true pan_fixed:=false
 ros2 launch lane_nav lane_nav.launch.py
-ros2 launch lane_nav drive.launch.py
+ros2 launch lane_nav drive.launch.py                           # 라이다 없으면 use_lidar:=false, 충돌 감시 끄기 use_collision_monitor:=false
 ros2 service call /lane_drive/start std_srvs/srv/Trigger       # 출발 (lane_path_node 도 같이 시작)
 ros2 topic echo /lane_drive/status                             # starting -> running | finishing | stopped: .. -> succeeded | failed: ..
 ros2 service call /lane_drive/cancel std_srvs/srv/Trigger      # 정지
@@ -105,7 +112,7 @@ ros2 service call /lane_drive/cancel std_srvs/srv/Trigger      # 정지
 
 ```bash
 ros2 launch lane_nav replay.launch.py bag:=<bag> compressed:=true
-ros2 launch lane_nav drive.launch.py use_sim_time:=true cmd_out:=/lane/cmd_test
+ros2 launch lane_nav drive.launch.py use_sim_time:=true cmd_out:=/lane/cmd_test use_lidar:=false
 ```
 
 ### rosbag (이후 튜닝용)

@@ -17,7 +17,8 @@
       RUN / FINISH      → 경로를 계속 보냄
       STOP              → 목표 취소(정지)하고 기다림. hold_timeout 넘게 이어지면 실패
       DONE              → 목표 취소, succeeded
-    제어기가 목표를 거부/중단하면(충돌 예상, 진행 없음) retry_delay 뒤 다시. max_aborts 번 연속이면 실패
+    제어기가 목표를 거부/중단하면(충돌 예상, 진행 없음) retry_delay 뒤 다시. 중단이 clear_time 동안 없으면 정상으로 봄.
+    중단이 hold_timeout 넘게 이어지면 실패 (장애물이 비키길 기다림)
 """
 import re
 import time
@@ -60,7 +61,7 @@ class LaneDrive(Node):
         self.path_timeout = p('path_timeout', 1.0).value        # 경로가 이만큼 안 오면 정지
         self.hold_timeout = p('hold_timeout', 15.0).value       # lane STOP 이 이만큼 이어지면 실패
         self.retry_delay = p('retry_delay', 1.0).value
-        self.max_aborts = p('max_aborts', 5).value
+        self.clear_time = p('clear_time', 3.0).value         # 이만큼 중단이 없으면 막힘 풀림
         self.flip = p('flip_yaw', True).value
 
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -82,6 +83,8 @@ class LaneDrive(Node):
         self.last_send = -1e9
         self.hold_since = None
         self.aborts = 0
+        self.block_since = None         # 제어기 중단이 이어진 시작 시각
+        self.last_abort = -1e9
         self.retry_at = 0.0
         self.start_t = 0.0
         self.last_status = None
@@ -142,6 +145,7 @@ class LaneDrive(Node):
         self.start_t = self.now()
         self.path, self.path_t = None, -1e9
         self.hold_since, self.aborts, self.retry_at = None, 0, 0.0
+        self.block_since, self.last_abort = None, -1e9
         self.lane_state = ''
         self.status('starting')
         self.path_start.call_async(Trigger.Request())
@@ -190,6 +194,8 @@ class LaneDrive(Node):
                 self.status(f'stopped: {why}'[:120])
             return
         self.hold_since = None
+        if self.block_since is not None and t - self.last_abort > self.clear_time:
+            self.block_since, self.aborts = None, 0      # 한동안 중단 없이 달림 → 막힘 풀림
         if t < self.retry_at:
             return
         if t - self.last_send >= 1.0 / self.send_rate:
@@ -236,10 +242,14 @@ class LaneDrive(Node):
 
     def on_abort(self, why):
         self.goal = None
+        t = self.now()
         self.aborts += 1
-        self.get_logger().warn(f'{why} ({self.aborts}/{self.max_aborts})')
-        if self.aborts >= self.max_aborts:
-            self.end(f'failed: {why} {self.aborts}번 연속', warn=True)
+        self.last_abort = t
+        self.block_since = self.block_since or t
+        blocked = t - self.block_since
+        self.get_logger().warn(f'{why} ({self.aborts}번째, {blocked:.0f}초째 막힘)')
+        if blocked > self.hold_timeout:
+            self.end(f'failed: {self.hold_timeout:.0f}초 넘게 막힘 ({why})', warn=True)
         else:
             self.retry_at = self.now() + self.retry_delay
             self.status(f'stopped: {why}'[:120])

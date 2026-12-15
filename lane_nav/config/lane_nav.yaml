@@ -49,6 +49,15 @@ lane_grid_node:
     min_blob_area: 0.002
     pixel_stride: 2
 
+    # 정면 장애물 (4-2): 헤드 깊이에서 바닥보다 높은 점 → /lane/obstacles (base_front). 지역 지도 / collision_monitor 용
+    obstacle_enable: true
+    obstacle_stride: 6
+    obstacle_h_min: 0.06            # 바닥 위 (m) + obstacle_h_k·거리² (깊이 오차)
+    obstacle_h_k: 0.02
+    obstacle_h_max: 0.7
+    obstacle_range: 2.0
+    obstacle_body_box: [-0.36, 0.42, -0.28, 0.28]   # base_front 몸체 상자 + 여유 (카메라에 보이는 자기 몸 제외)
+
     # 투영
     d_min: 0.3                      # 피치 45°: 바닥은 로봇 중심에서 약 0.43 ~ 0.93 m 보임
     d_max: 2.0

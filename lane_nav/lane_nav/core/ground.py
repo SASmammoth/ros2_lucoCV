@@ -183,3 +183,25 @@ def fit_floor_plane(points_c):
     pitch = math.degrees(math.asin(np.clip(-n[2], -1, 1)))
     roll = math.degrees(math.atan2(n[0], -n[1]))
     return {'normal': n, 'height': height, 'pitch_deg': pitch, 'roll_deg': roll}
+
+
+def obstacle_points(depth_m, K, R_bc, t_bc, z_floor=0.0, stride=6, h_min=0.06, h_k=0.02, h_max=0.7,
+                    max_range=2.0, body_box=None):
+    """깊이 영상 → base 좌표 3D 점 중 장애물 (N, 3) float32.
+
+    바닥 위 높이 h 가  h_min + h_k·dist² < h < h_max  (dist = 수평 거리, 멀수록 깊이 오차가 커서 기준을 올림),
+    수평 거리 < max_range, body_box [x0, x1, y0, y1] (base) 안이 아닌 점. 깊이 0(없음)은 버림.
+    """
+    z = depth_m[::stride, ::stride]
+    vv, uu = np.mgrid[0:depth_m.shape[0]:stride, 0:depth_m.shape[1]:stride]
+    ok = (z > 0.15) & (z < max_range * 2.0)
+    if not ok.any():
+        return np.zeros((0, 3), np.float32)
+    pts = (z[ok][:, None] * pixel_rays(uu[ok], vv[ok], K)) @ R_bc.T + t_bc[None, :]
+    dist2 = pts[:, 0] ** 2 + pts[:, 1] ** 2
+    h = pts[:, 2] - z_floor
+    keep = (h > h_min + h_k * dist2) & (h < h_max) & (dist2 < max_range ** 2)
+    if body_box is not None:
+        x0, x1, y0, y1 = body_box
+        keep &= ~((pts[:, 0] > x0) & (pts[:, 0] < x1) & (pts[:, 1] > y0) & (pts[:, 1] < y1))
+    return pts[keep].astype(np.float32)
