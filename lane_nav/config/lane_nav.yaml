@@ -39,8 +39,8 @@ lane_grid_node:
     median_px: 5                    # 바닥 무늬 지우기 (줄인 영상 기준. 안 하면 반사 비친 무늬가 잡힘)
     tophat_scale: 0.5               # 절반 해상도로 계산 (약 3 ms. 1.0 이면 약 30 ms)
     # HSV 흰색이 없는 top-hat 덩어리는 평균 top-hat 이 이 이상일 때만 (0 이면 안 거름).
-    # 2026-12-16 bag: 바닥 점검구 테두리 36~41, 테이프만 있는 흐린 조각 대부분 43 이상 (여유가 작음)
-    tophat_blob_min: 42
+    # 2026-12-16 bag: 바닥 점검구 테두리 36~41, 테이프만 있는 흐린 조각 대부분 43 이상. 로봇 실측 42 에서 점검구가 남아 45
+    tophat_blob_min: 45
     max_line_width: 0.05
     min_blob_area: 0.002
     pixel_stride: 2
