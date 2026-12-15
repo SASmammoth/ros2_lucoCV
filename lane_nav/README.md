@@ -7,7 +7,7 @@
 |---|---|---|
 | 1 | ROS 없는 코어(`lane_nav/core/`) + 합성 트랙 시뮬레이션(`tools/sim_track.py`) | 완료 |
 | 2 | `lane_grid_node`: 로봇을 천천히 움직이며 rviz 로 차선 위치 확인 (자율 주행 없음) | 노드 완료, 로봇 확인 전 |
-| 3 | `lane_path_node`: 중심 경로 rviz 확인 | |
+| 3 | `lane_path_node` + `pan_node`(luco_vision): 중심 경로·카메라 pan, rviz 확인 (자율 주행 없음) | 노드 완료, 로봇 확인 전 |
 | 4 | Nav2 RPP 연결, 저속 주행 | |
 
 ## 로봇 구성 (팀원 코드 기준, 2026-12-15)
@@ -16,8 +16,11 @@
 - 헤드 D435: 바닥에서 약 0.28 m, **피치 45°**, 컬러 **848x480** (16:9, 가로 화각 69°) + 정렬 깊이.
   바닥은 로봇 중심에서 약 0.43 ~ 0.93 m 보인다 (화면 전체가 바닥 → `roi_top_ratio: 0`).
 - 카메라 TF: realsense frame_id 는 URDF 와 안 이어짐 → URDF `head_camera_optical_frame` + 렌즈 오프셋(`camera_offset`).
-  pan 관절 각도는 `pan_state_node`(luco_vision)가 발행해야 TF 가 이어진다.
+  pan 관절 각도는 `pan_node`(또는 `pan_state_node`, luco_vision)가 발행해야 TF 가 이어진다.
 - 외형: 대회 기준 "바퀴가 선에 닿으면" → 바퀴 외형 0.584 x 0.424 m (`core/footprint.py`).
+- 카메라 pan: 기계 제한 가운데 기준 ±45° → `pan_node` 는 ±43° 로 자름. `lane_path_node` 가 경로 1 m 앞 점 쪽을
+  `/lane/pan_target` 으로 보냄 (135° 코너에서 다음 차로를 보려면 필요, sim_track). U2D2 는 한 프로그램만 쓸 수 있음.
+- DDS: 로봇과 같은 CycloneDDS 로 (`luco_net.sh`). 노트북 기본 Fast DDS 에서는 큰 영상이 자주 끊김.
 
 ## 2단계 실행 (로봇 PC 명령은 직접 실행)
 
@@ -40,7 +43,9 @@ ros2 launch luco_bringup luco.launch.py with_cameras:=false
 ros2 launch lane_nav lane_nav.launch.py
 ```
 
-- `pan_state_node` 가 이미 떠 있으면 `pan:=false`.
+- pan: 기본 `pan:=control` (pan_node, 모터를 돌림). 고정하고 각도만 읽으려면 `pan:=state`,
+  다른 노드가 이미 U2D2 를 쓰고 있으면 `pan:=none`. 모터가 위치 제어 모드가 아니면 pan_node 가 멈춤.
+- 주행 없이 2단계만: `path:=false pan:=state`.
 - 노출 / 화이트밸런스 고정 (값은 hsv_probe 로 정한 뒤): `auto_exposure:=false exposure:=<값> auto_wb:=false white_balance:=<값>`
 - 정상이면 2초마다 `frames .. hits .. walls .. ms avg ..` 로그. `TF 실패` 가 나오면 `base_front` / pan TF 확인.
 
@@ -63,10 +68,21 @@ source ~/ros2_lucoCV/src/luco_vision/scripts/luco_net.sh && rviz2 -d ~/ros2_luco
 6. 서비스: `ros2 service call /lane_grid_node/start_walls std_srvs/srv/Trigger` (출발 가상 벽),
    `ros2 service call /lane_grid_node/reset std_srvs/srv/Trigger` (비우기).
 
+### 3단계: 경로 · pan 확인 (명세 11.4 의 4번, 자율 주행 없음)
+
+1. 로봇을 출발 자리(흰 선으로 막힌 쪽, 차로 가운데, 똑바로)에 두고 시작:
+   `ros2 service call /lane_path_node/start std_srvs/srv/Trigger` → 출발 가상 벽을 그리고 `RUN`.
+2. rviz 에서 초록 경로(`/lane/path`)를 보며 **조이스틱으로 천천히** 경로를 따라 트랙 한 바퀴.
+   (`bringup_luco` 는 조이스틱이 Nav2 보다 우선. 정면 = 카메라 쪽)
+3. 확인: 경로가 차로를 벗어나지 않는지, 코너에서 카메라가 꺾이는 쪽을 보는지, `/lane/state` 가 주로 `RUN` 인지,
+   노란 선에서 `FINISH` → 정지 위치에서 `DONE` 이 되는지.
+   `ros2 topic echo /lane/state` — `STOP` 이면 뒤에 이유가 붙는다 (새는 것 / 경로가 짧음 / 격자가 안 옴 / TF).
+4. 멈추기: `ros2 service call /lane_path_node/stop std_srvs/srv/Trigger`
+
 ### 4. rosbag (이후 튜닝용)
 
 ```bash
-ros2 bag record -o lane_$(date +%m%d_%H%M) /head/camera/color/image_raw /head/camera/aligned_depth_to_color/image_raw /head/camera/color/camera_info /diff_drive_controller/odom /joint_states /tf /tf_static
+ros2 bag record -o lane_$(date +%m%d_%H%M) /head/camera/color/image_raw /head/camera/aligned_depth_to_color/image_raw /head/camera/color/camera_info /diff_drive_controller/odom /joint_states /tf /tf_static /lane/path /lane/state /lane/pan_target
 ```
 
 ## 노트북에서 시험 (ROS 없이 / 로봇 없이)
@@ -75,6 +91,7 @@ ros2 bag record -o lane_$(date +%m%d_%H%M) /head/camera/color/image_raw /head/ca
 cd ~/ros2_lucoCV/src/lane_nav && python3 -m pytest test/test_core.py -q
 python3 tools/sim_track.py --noise --runs 20      # 폐루프 시뮬레이션, 그림은 ~/ros2_lucoCV/lane_sim_out/
 ```
+
 
 ## 명세와 다른 점 (시뮬레이션·시험으로 정함)
 
@@ -88,5 +105,6 @@ python3 tools/sim_track.py --noise --runs 20      # 폐루프 시뮬레이션, �
 | 노란 선 확정 뒤 | — | 노란 선 너머 칸은 채우지 않음 | 멀리 보는 각도에서 노란 선 너머로 샘 |
 | `roi_top_ratio` | 0.3 | 0 | 피치 45° 는 화면 전체가 바닥, 0.3 이면 양쪽 선이 잘림 |
 | 영상 구독 QoS | sensor_data | reliable | realsense 발행과 같게, best effort 로는 큰 영상이 안 넘어옴 |
-| 카메라 pan | — | 경로 쪽으로 돌림 (시뮬레이션) | 135° 코너에서 다음 차로가 화각 밖. 모터 제어 노드는 아직 없음 |
+| 카메라 pan | — | 경로 1 m 앞 쪽으로 돌림 (`pan_node`, ±43°) | 135° 코너에서 다음 차로가 화각 밖 |
+| 정지 판정 | — | 남은 경로 < `finish_tol` (5 cm) 이면 DONE | 정지 평면 직전에 멈추면 FINISH 에 머묾 |
 | 제어 | MPPI | Nav2 RPP (4단계) | NUC 에서 MPPI 가 10 Hz 도 안 나옴 (팀원 기록) |

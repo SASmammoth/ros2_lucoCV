@@ -1,0 +1,285 @@
+"""lane_path_node: 벽 격자 → 차로 중심 경로 /lane/path + 상태 머신 + 카메라 pan 목표 (명세 8~9장).
+
+  /lane_grid (벽), /lane/known (본 칸), /lane/finish (노란 선), TF odom ← base_front
+    → ④ 로봇이 있는 차로만 채우기 + 새는지 검사 → ⑤ 중심 경로 (core.center_path)
+    → /lane/path (odom, yaw 포함), /lane/state, /lane/pan_target (camera_pan_joint, rad)
+
+3단계: 경로와 상태만 만든다 (주행 명령 없음). 4단계에서 /lane/path 를 Nav2 FollowPath(RPP)로 보낸다.
+
+상태 (명세 9장)
+  IDLE    정지. ~/start → lane_grid_node 출발 가상 벽 → RUN
+  RUN     경로를 path_rate 로 갱신. 노란 선 확정 → FINISH
+  FINISH  경로를 노란 선 앞 (바퀴 앞끝 + finish_gap) 에서 자름. 그 자리에 오면 DONE
+  STOP    새는 것 leak_frames 연속 / 경로 < min_path_len 이 short_path_time 지속 / 격자가 sensor_timeout 넘게 안 옴
+          → 원인이 사라지고 recover_frames 연속 정상이면 RUN(또는 FINISH) 로 복귀
+  DONE    정지 유지. ~/stop 또는 ~/start 로 다시
+
+서비스: ~/start, ~/stop (std_srvs/Trigger)
+"""
+import math
+import time
+
+from geometry_msgs.msg import PoseStamped
+from nav_msgs.msg import OccupancyGrid, Path
+import numpy as np
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from rclpy.time import Time
+from std_msgs.msg import Float64, String
+from std_srvs.srv import Trigger
+from tf2_ros import Buffer, TransformException, TransformListener
+
+from .core import center_path, ground
+from .core.footprint import Footprint
+from .ros_util import planar_pose, transform_to_matrix, yaw_to_quat
+
+IDLE, RUN, FINISH, STOP, DONE = 'IDLE', 'RUN', 'FINISH', 'STOP', 'DONE'
+
+
+class LanePathNode(Node):
+    def __init__(self):
+        super().__init__('lane_path_node')
+        p = self.declare_parameter
+        self.odom_frame = p('odom_frame', 'odom').value
+        self.base_frame = p('base_frame', 'base_front').value
+        self.pan_frame = p('pan_frame', 'camera_pan_link').value
+        self.grid_node = p('grid_node', 'lane_grid_node').value
+        # 외형 = 바퀴 (대회 기준 "바퀴가 선에 닿으면"). 몸체는 0.37 / 0.31 / 0.46
+        self.fp = Footprint(front=p('robot_front', 0.292).value, rear=p('robot_rear', 0.292).value,
+                            width=p('robot_width', 0.424).value)
+        self.pp = center_path.PathParams(
+            leak_dist=p('leak_dist', 0.50).value,
+            d_goal_min=p('d_goal_min', 0.25).value,
+            smooth_sigma=p('smooth_sigma', 0.20).value,
+            path_step=p('path_step', 0.05).value,
+            fill_front=p('fill_front', 0.60).value,
+            goal_min_forward=p('goal_min_forward', 0.20).value,
+            relax_target=p('relax_target', 0.04).value,
+            footprint=self.fp)
+        self.path_rate = p('path_rate', 5.0).value
+        self.leak_frames = p('leak_frames', 5).value
+        self.min_path_len = p('min_path_len', 0.4).value
+        self.short_path_time = p('short_path_time', 1.0).value
+        self.sensor_timeout = p('sensor_timeout', 0.5).value
+        self.recover_frames = p('recover_frames', 10).value
+        self.finish_gap = p('finish_gap', 0.05).value       # 노란 선 앞 정지 여유 (바퀴 앞끝 기준)
+        self.finish_tol = p('finish_tol', 0.05).value       # 남은 경로가 이보다 짧으면 도착 (DONE)
+        # 카메라 pan: 경로를 따라 pan_look 앞 점을 본다 (sim_track 에서 135° 코너 통과에 필요)
+        self.pan_enable = p('pan_enable', True).value
+        self.pan_look = p('pan_look', 1.0).value
+        self.pan_limit = math.radians(p('pan_limit_deg', 43.0).value)
+        self.pan_sign = p('pan_sign', -1.0).value          # URDF camera_pan_joint: 위에서 시계 방향 +
+        self.pan_xy = tuple(p('pan_xy', [0.268, 0.008]).value)   # TF 를 못 받을 때 (base_front)
+
+        self.state = IDLE
+        self.reason = ''
+        self.grid = None
+        self.known = None
+        self.grid_t = 0.0
+        self.finish = None              # (점, 법선)
+        self.path = None
+        self.leak_n = 0
+        self.short_t = 0.0
+        self.good_n = 0
+        self.pan_xy_tf = None
+
+        self.tf_buf = Buffer()
+        self.tf_listener = TransformListener(self.tf_buf, self)
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.create_subscription(OccupancyGrid, '/lane_grid', self.on_grid, latched)
+        self.create_subscription(OccupancyGrid, '/lane/known', self.on_known, latched)
+        self.create_subscription(PoseStamped, '/lane/finish', self.on_finish, 1)
+        self.path_pub = self.create_publisher(Path, '/lane/path', 1)
+        self.state_pub = self.create_publisher(String, '/lane/state', latched)
+        self.pan_pub = self.create_publisher(Float64, '/lane/pan_target', 1)
+        self.create_service(Trigger, '~/start', self.on_start)
+        self.create_service(Trigger, '~/stop', self.on_stop)
+        self.walls_cli = self.create_client(Trigger, f'/{self.grid_node}/start_walls')
+        self.create_timer(1.0 / self.path_rate, self.tick)
+        self.publish_state('대기')
+
+    # ---------------- 입력 ----------------
+    def on_grid(self, msg):
+        self.grid = msg
+        self.grid_t = time.monotonic()
+
+    def on_known(self, msg):
+        self.known = msg
+
+    def on_finish(self, msg):
+        q = msg.pose.orientation
+        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        nv = np.array([math.cos(yaw), math.sin(yaw)])          # 로봇 → 선 (진행 방향)
+        mid = np.array([msg.pose.position.x, msg.pose.position.y])
+        self.finish = (mid - nv * (self.fp.front + self.finish_gap), nv)
+        if self.state == RUN:
+            self.set_state(FINISH, '노란 선 확정')
+
+    def on_start(self, req, res):
+        if not self.walls_cli.service_is_ready():
+            res.success, res.message = False, f'{self.walls_cli.srv_name} 없음 (lane_grid_node 확인)'
+            return res
+        self.walls_cli.call_async(Trigger.Request())
+        self.path, self.finish = None, None
+        self.leak_n, self.short_t, self.good_n = 0, 0.0, 0
+        self.set_state(RUN, '시작')
+        res.success, res.message = True, '출발 가상 벽 요청, RUN'
+        return res
+
+    def on_stop(self, req, res):
+        self.set_state(IDLE, '수동 정지')
+        self.path = None
+        res.success, res.message = True, 'IDLE'
+        return res
+
+    # ---------------- 한 주기 ----------------
+    def set_state(self, state, reason=''):
+        if state != self.state or reason != self.reason:
+            text = f'{self.state} → {state}: {reason}'
+            # rclpy 는 같은 호출 위치에서 로그 레벨이 바뀌면 에러 → 호출을 나눔
+            if state == STOP:
+                self.get_logger().warn(text)
+            else:
+                self.get_logger().info(text)
+        self.state, self.reason = state, reason
+
+    def robot_pose(self):
+        T = transform_to_matrix(self.tf_buf.lookup_transform(self.odom_frame, self.base_frame,
+                                                             Time()))
+        if self.pan_xy_tf is None:
+            try:
+                Tp = transform_to_matrix(self.tf_buf.lookup_transform(self.base_frame,
+                                                                      self.pan_frame, Time()))
+                self.pan_xy_tf = (float(Tp[0, 3]), float(Tp[1, 3]))
+            except TransformException:
+                pass
+        return planar_pose(T)
+
+    def grids(self):
+        g, k = self.grid, self.known
+        if g is None or k is None:
+            return None
+        if (g.info.width, g.info.height) != (k.info.width, k.info.height) or \
+           abs(g.info.origin.position.x - k.info.origin.position.x) > 1e-6 or \
+           abs(g.info.origin.position.y - k.info.origin.position.y) > 1e-6:
+            return None                     # 두 격자가 아직 같은 창이 아님 (다음 주기)
+        shape = (g.info.height, g.info.width)
+        walls = np.asarray(g.data, np.int8).reshape(shape) >= 50
+        known = np.asarray(k.data, np.int8).reshape(shape) >= 50
+        origin = (g.info.origin.position.x, g.info.origin.position.y)
+        return walls, known, origin, g.info.resolution
+
+    def tick(self):
+        if self.state in (IDLE, DONE):
+            self.publish_pan(None)
+            self.publish_state(self.reason)
+            return
+        if time.monotonic() - self.grid_t > self.sensor_timeout:
+            self.stop('격자(/lane_grid)가 안 옴')
+            self.publish_pan(None)
+            return
+        try:
+            pose = self.robot_pose()
+        except TransformException as e:
+            self.stop(f'TF {self.odom_frame} ← {self.base_frame} 실패: {e}')
+            return
+        g = self.grids()
+        if g is None:
+            self.get_logger().warn('격자 / known 이 아직 없거나 창(origin)이 다름 → 이번 주기 건너뜀',
+                                   throttle_duration_sec=2.0)
+            return
+        walls, known, origin, res = g
+        stop_line = self.finish if self.state in (FINISH, STOP) and self.finish else None
+        t0 = time.perf_counter()
+        r = center_path.plan(walls, known, origin, res, pose, self.pp, stop_line=stop_line)
+        ms = (time.perf_counter() - t0) * 1000
+
+        arrived = r.ok and self.state == FINISH and r.length < self.finish_tol
+        if r.reason == 'at_stop_line' or arrived:
+            # 정지 위치 도착 (경로 첫 자세가 이미 정지 평면 너머이거나, 남은 경로 < finish_tol)
+            self.set_state(DONE, '노란 선 앞 도착')
+            self.path = None
+            self.publish_path(pose)
+            self.publish_pan(None)
+            self.publish_state(self.reason)
+            return
+        ok = True
+        plen = 0.0
+        if r.ok:
+            self.leak_n = 0
+            self.path = r.path
+            plen = r.length
+        elif r.leak:
+            self.leak_n += 1                # 이번 경로는 버리고 직전 경로 유지
+            ok = self.leak_n < self.leak_frames
+            if not ok:
+                self.stop(f'새는 것 {self.leak_n}회 연속 (maxD {r.max_d:.2f} m)')
+        if self.finish is None or self.state == RUN:
+            self.short_t = self.short_t + 1.0 / self.path_rate if plen < self.min_path_len else 0.0
+            if self.short_t >= self.short_path_time:
+                ok = False
+                self.stop(f'경로가 짧음 ({plen:.2f} m, {r.reason})')
+        if self.state == STOP:
+            self.good_n = self.good_n + 1 if ok and r.ok else 0
+            if self.good_n >= self.recover_frames:
+                self.set_state(FINISH if self.finish else RUN, f'정상 {self.good_n}회 → 복귀')
+        self.publish_path(pose)
+        self.publish_pan(pose)
+        clr = f'{r.min_clear * 100:.1f}cm' if math.isfinite(r.min_clear) else '-'
+        self.publish_state(f'{self.reason} | len {plen:.2f} m clr {clr} maxD {r.max_d:.2f} '
+                           f'{r.reason} {ms:.0f} ms')
+
+    def stop(self, reason):
+        self.good_n = 0
+        self.set_state(STOP, reason)
+
+    # ---------------- 출력 ----------------
+    def publish_path(self, pose):
+        m = Path()
+        m.header.stamp = self.get_clock().now().to_msg()
+        m.header.frame_id = self.odom_frame
+        if self.path is not None and self.state != STOP:
+            for x, y, yaw in self.path:
+                ps = PoseStamped()
+                ps.header = m.header
+                ps.pose.position.x, ps.pose.position.y = float(x), float(y)
+                q = yaw_to_quat(float(yaw))
+                ps.pose.orientation.z, ps.pose.orientation.w = q[2], q[3]
+                m.poses.append(ps)
+        self.path_pub.publish(m)
+
+    def publish_pan(self, pose):
+        """경로를 따라 pan_look 앞 점 방향 → camera_pan_joint 각도. 경로가 없으면 가운데."""
+        if not self.pan_enable:
+            return
+        target = 0.0
+        if pose is not None and self.path is not None and len(self.path) > 1 and \
+                self.state in (RUN, FINISH):
+            seg = np.hypot(*np.diff(self.path[:, :2], axis=0).T)
+            s = np.concatenate([[0.0], np.cumsum(seg)])
+            look = self.path[min(int(np.searchsorted(s, self.pan_look)), len(self.path) - 1), :2]
+            lb = ground.se2_inverse_apply(*pose, [look])[0]
+            px, py = self.pan_xy_tf or self.pan_xy
+            yaw = math.atan2(lb[1] - py, lb[0] - px)          # base_front 기준 왼쪽 +
+            target = float(np.clip(self.pan_sign * yaw, -self.pan_limit, self.pan_limit))
+        self.pan_pub.publish(Float64(data=target))
+
+    def publish_state(self, detail):
+        self.state_pub.publish(String(data=f'{self.state} {detail}'))
+
+
+def main():
+    rclpy.init()
+    node = LanePathNode()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()

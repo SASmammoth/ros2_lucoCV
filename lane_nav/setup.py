@@ -25,6 +25,7 @@ setup(
     entry_points={
         'console_scripts': [
             'lane_grid_node = lane_nav.lane_grid_node:main',
+            'lane_path_node = lane_nav.lane_path_node:main',
             'check_camera_pose = lane_nav.check_camera_pose:main',
             'hsv_probe = lane_nav.hsv_probe:main',
         ],

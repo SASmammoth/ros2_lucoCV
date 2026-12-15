@@ -1,4 +1,4 @@
-"""차선 주행 2단계: 헤드 카메라(848x480 + 정렬 깊이) + pan 각도 + lane_grid_node. 로봇 PC 에서 실행.
+"""차선 주행: 헤드 카메라(848x480 + 정렬 깊이) + pan 모터 + lane_grid_node + lane_path_node. 로봇 PC 에서 실행.
 
 로봇 bringup 은 카메라 없이 켤 것 (헤드 카메라를 이 launch 가 우리 설정으로 띄움):
     ros2 launch luco_bringup luco.launch.py with_cameras:=false
@@ -6,6 +6,9 @@
 
 손목 카메라도 팀원 설정(컬러 640x480x15)으로 같이 띄운다 (GUI 영상 유지). 끄려면 wrist:=false.
 카메라 노출 / 화이트밸런스 고정: auto_exposure:=false exposure:=<값> auto_wb:=false white_balance:=<값>
+
+pan: control = pan_node (모터를 /lane/pan_target 으로 돌림, 각도 발행) / state = pan_state_node (읽기만, 고정)
+     / none = 이미 다른 노드가 각도를 발행할 때. U2D2 는 한 프로그램만 쓸 수 있음.
 """
 import os
 
@@ -13,7 +16,7 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 
 JPEG_QUALITY = 80
@@ -56,6 +59,10 @@ def cameras(context):
     return nodes
 
 
+def pan_is(mode):
+    return IfCondition(PythonExpression(["'", LaunchConfiguration('pan'), f"' == '{mode}'"]))
+
+
 def generate_launch_description():
     share = get_package_share_directory('lane_nav')
     return LaunchDescription([
@@ -70,15 +77,22 @@ def generate_launch_description():
         DeclareLaunchArgument('exposure', default_value='166'),
         DeclareLaunchArgument('auto_wb', default_value='true'),
         DeclareLaunchArgument('white_balance', default_value='4600'),
-        DeclareLaunchArgument('pan', default_value='true',
-                              description='pan_state_node (pan 각도 → TF). 이미 떠 있으면 false'),
+        DeclareLaunchArgument('pan', default_value='control',
+                              description='control(pan_node) / state(pan_state_node) / none'),
         DeclareLaunchArgument('params',
                               default_value=os.path.join(share, 'config', 'lane_nav.yaml')),
         DeclareLaunchArgument('grid', default_value='true', description='lane_grid_node'),
+        DeclareLaunchArgument('path', default_value='true', description='lane_path_node'),
         OpaqueFunction(function=cameras),
+        Node(package='luco_vision', executable='pan_node', output='screen',
+             parameters=[{'target_topic': '/lane/pan_target'}],
+             condition=pan_is('control')),
         Node(package='luco_vision', executable='pan_state_node', output='screen',
-             condition=IfCondition(LaunchConfiguration('pan'))),
+             condition=pan_is('state')),
         Node(package='lane_nav', executable='lane_grid_node', output='screen',
              parameters=[LaunchConfiguration('params')],
              condition=IfCondition(LaunchConfiguration('grid'))),
+        Node(package='lane_nav', executable='lane_path_node', output='screen',
+             parameters=[LaunchConfiguration('params')],
+             condition=IfCondition(LaunchConfiguration('path'))),
     ])

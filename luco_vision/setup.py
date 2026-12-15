@@ -29,6 +29,7 @@ setup(
         'console_scripts': [
             'camera_node = luco_vision.camera_node:main',
             'pan_state_node = luco_vision.pan_state_node:main',
+            'pan_node = luco_vision.pan_node:main',
         ],
     },
 )
