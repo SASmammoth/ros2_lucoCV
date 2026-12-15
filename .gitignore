@@ -8,3 +8,6 @@ __pycache__/
 *.pt
 *.onnx
 *.engine
+
+# 로봇에 안 올리는 개발용 파일 (로컬에만 둠)
+dev/

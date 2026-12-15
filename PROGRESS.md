@@ -70,4 +70,3 @@
 - [ ] 실제 경기장 조명·거리에서 다시 검증 (검증 점수는 학습 때 나눈 데이터 기준)
 - [ ] `RSCamera`가 `*_live.py` 다섯 곳에 복사돼 있음 → 하나로 합치기
 - [ ] `package.xml` / `setup.py`의 description·license가 `TODO`
-- [ ] `colcon test`(flake8·pep257) 아직 안 돌려봄
