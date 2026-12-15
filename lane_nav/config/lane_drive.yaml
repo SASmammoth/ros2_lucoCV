@@ -1,0 +1,96 @@
+# 차선 주행 제어 (4단계). drive.launch.py 가 /lane 네임스페이스로 띄움 (팀 Nav2 와 이름이 겹치지 않게).
+#   /lane/controller_server (RPP, controller_id LaneFollow) + /lane/local_costmap + /lane/lifecycle_manager
+#   + /lane_drive (lane_nav/lane_drive.py)
+# 팀 nav2.yaml 의 FollowPath 와 다른 점:
+#   - allow_reversing: true      카메라 쪽(정면) = base_footprint 뒤쪽 → RPP 기준으로는 후진으로 달림
+#   - use_rotate_to_heading: false  차로 안 제자리 회전 금지 (대각선 0.74 m > 차로 폭, 명세)
+#   - 저속 (desired_linear_vel 0.15), 짧은 lookahead (sim_track 0.35)
+# 4-1 단계: 지역 지도에 센서 층이 아직 없음 (차선 벽 / 라이다 / 헤드 깊이는 4-2 에서 추가)
+
+/lane/controller_server:
+  ros__parameters:
+    enable_stamped_cmd_vel: true        # drive_guard 는 TwistStamped
+    odom_topic: /diff_drive_controller/odom
+    controller_frequency: 20.0
+    costmap_update_timeout: 0.30
+    min_x_velocity_threshold: 0.001
+    min_y_velocity_threshold: 0.5
+    min_theta_velocity_threshold: 0.001
+    failure_tolerance: 0.3
+    progress_checker_plugins: ["progress_checker"]
+    goal_checker_plugins: ["goal_checker"]
+    controller_plugins: ["LaneFollow"]
+    use_realtime_priority: false
+    progress_checker:
+      plugin: "nav2_controller::SimpleProgressChecker"
+      required_movement_radius: 0.15    # drive_guard 가 느리게 출발시킴
+      movement_time_allowance: 8.0
+    goal_checker:
+      plugin: "nav2_controller::SimpleGoalChecker"
+      stateful: true
+      # 경로는 lane_drive 가 계속 새로 보냄. 끝에 닿는 건 경로가 더 안 올 때(정지 위치 등)뿐.
+      # lane_path_node 의 finish_tol(0.05) 보다 작아야 함: 크면 정지 위치 앞에서 '도착'하고 DONE 이 안 됨
+      xy_goal_tolerance: 0.04
+      yaw_goal_tolerance: 3.15          # 방향은 보지 않음
+    LaneFollow:
+      plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
+      desired_linear_vel: 0.15          # 처음엔 천천히. drive_guard 가 바퀴 1.5 rad/s(약 0.17 m/s) 아래 명령은 올림
+      lookahead_dist: 0.35
+      min_lookahead_dist: 0.25
+      max_lookahead_dist: 0.5
+      lookahead_time: 1.5
+      use_velocity_scaled_lookahead_dist: false
+      use_rotate_to_heading: false
+      rotate_to_heading_angular_vel: 0.8
+      rotate_to_heading_min_angle: 3.14
+      allow_reversing: true
+      max_angular_accel: 1.0
+      transform_tolerance: 0.3
+      min_approach_linear_velocity: 0.10
+      approach_velocity_scaling_dist: 0.2
+      use_regulated_linear_velocity_scaling: true   # 급커브에서 감속
+      regulated_linear_scaling_min_radius: 0.5
+      regulated_linear_scaling_min_speed: 0.10
+      use_cost_regulated_linear_velocity_scaling: false
+      use_collision_detection: true     # 지역 지도에 층이 생기면(4-2) 충돌 예상 시 멈춤
+      max_allowed_time_to_collision_up_to_carrot: 1.0
+      use_fixed_curvature_lookahead: false
+      max_robot_pose_search_dist: 3.0
+      interpolate_curvature_after_goal: false
+
+/lane/local_costmap/local_costmap:
+  ros__parameters:
+    transform_tolerance: 0.3
+    update_frequency: 5.0
+    publish_frequency: 2.0
+    global_frame: odom                  # lane_nav 의 odom_frame 과 같게
+    robot_base_frame: base_footprint
+    rolling_window: true
+    width: 3
+    height: 3
+    resolution: 0.02                    # /lane_grid 와 같게
+    # 몸체 외형 (팀 nav2.yaml 과 같음. +x = 라이다 쪽, 카메라 쪽은 -0.37)
+    footprint: "[[0.31, 0.23], [0.31, -0.23], [-0.37, -0.23], [-0.37, 0.23]]"
+    plugins: ["inflation_layer"]
+    inflation_layer:
+      plugin: "nav2_costmap_2d::InflationLayer"
+      cost_scaling_factor: 4.0
+      inflation_radius: 0.25            # 외형 내접 반경(0.24) 이상 (Nav2 권장)
+
+/lane/lifecycle_manager:
+  ros__parameters:
+    autostart: true
+    node_names: ["controller_server"]
+    bond_timeout: 4.0
+
+/lane_drive:
+  ros__parameters:
+    # wait_start 는 drive.launch.py 인자로 (여기 적으면 launch 인자가 덮지 못함)
+    follow_action: /lane/follow_path
+    controller_id: LaneFollow
+    send_rate: 2.0
+    path_timeout: 1.0
+    hold_timeout: 15.0
+    retry_delay: 1.0
+    max_aborts: 5
+    flip_yaw: true

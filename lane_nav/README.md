@@ -6,9 +6,10 @@
 | 단계 | 내용 | 상태 |
 |---|---|---|
 | 1 | ROS 없는 코어(`lane_nav/core/`) + 합성 트랙 시뮬레이션(`dev/lane_nav/tools/sim_track.py`) | 완료 |
-| 2 | `lane_grid_node`: 로봇을 천천히 움직이며 rviz 로 차선 위치 확인 (자율 주행 없음) | 노드 완료, 로봇 확인 전 |
-| 3 | `lane_path_node` + `pan_node`(luco_vision): 중심 경로·카메라 pan, rviz 확인 (자율 주행 없음) | 노드 완료, 로봇 확인 전 |
-| 4 | Nav2 RPP 연결, 저속 주행 | |
+| 2 | `lane_grid_node`: 로봇을 천천히 움직이며 rviz 로 차선 위치 확인 (자율 주행 없음) | 로봇 확인 (bag 재생으로 튜닝 중) |
+| 3 | `lane_path_node` + `pan_node`(luco_vision): 중심 경로·카메라 pan, rviz 확인 (자율 주행 없음) | 로봇 확인 (조이스틱 주행 bag) |
+| 4-1 | `lane_drive` + 전용 RPP 제어기 (`drive.launch.py`), `/lane_drive/start·status·cancel` | bag 재생으로 명령 방향 확인, 로봇 주행 전 |
+| 4-2 | 지역 지도 층: 차선 벽, 라이다(옆·뒤), 헤드 깊이(정면) + 전용 collision_monitor | |
 
 ## 로봇 구성 (팀원 코드 기준, 2026-12-15)
 
@@ -78,7 +79,36 @@ rviz2
    `ros2 topic echo /lane/state` — `STOP` 이면 뒤에 이유가 붙는다 (새는 것 / 경로가 짧음 / 격자가 안 옴 / TF).
 4. 멈추기: `ros2 service call /lane_path_node/stop std_srvs/srv/Trigger`
 
-### 4. rosbag (이후 튜닝용)
+### 4단계: 주행 연결 (4-1, 로봇 PC)
+
+```
+/lane/path ─► lane_drive ─FollowPath─► /lane/controller_server (RPP LaneFollow) ─cmd_vel─► /drive_guard/cmd_vel
+              /lane_drive/start·status·cancel (태스크 플래너 규약, mission.py 와 같음)
+```
+
+- 팀 Nav2 와 겹치지 않게 `/lane` 네임스페이스에 제어기를 따로 띄운다 (`config/lane_drive.yaml`).
+- 정면 = 카메라 쪽 = `base_footprint` 뒤쪽 → RPP `allow_reversing: true` (제어기 입장에선 후진), 제자리 회전 끔.
+  `lane_drive` 가 경로 자세를 180° 돌려서 보낸다. 명령은 `base_footprint` 기준이라 `front_drive` 를 거치지 않고 `drive_guard` 로.
+- 처음엔 저속 (0.15 m/s). 조이스틱을 손에 쥐고 시작: 스틱을 움직이면 항상 조이스틱이 우선 (`drive_guard`).
+- 4-1 에는 지역 지도에 센서 층이 없다 (충돌 감시 없음). 트랙 위 장애물 없는 상태에서만.
+
+```bash
+ros2 launch luco_bringup luco.launch.py with_cameras:=false use_mock_arm:=true pan_fixed:=false
+ros2 launch lane_nav lane_nav.launch.py
+ros2 launch lane_nav drive.launch.py
+ros2 service call /lane_drive/start std_srvs/srv/Trigger       # 출발 (lane_path_node 도 같이 시작)
+ros2 topic echo /lane_drive/status                             # starting -> running | finishing | stopped: .. -> succeeded | failed: ..
+ros2 service call /lane_drive/cancel std_srvs/srv/Trigger      # 정지
+```
+
+노트북 bag 재생으로 명령만 확인 (바퀴와 상관없는 토픽으로, 로봇 도메인 없이):
+
+```bash
+ros2 launch lane_nav replay.launch.py bag:=<bag> compressed:=true
+ros2 launch lane_nav drive.launch.py use_sim_time:=true cmd_out:=/lane/cmd_test
+```
+
+### rosbag (이후 튜닝용)
 
 로봇 PC 에서 **압축 영상 토픽**으로 녹화한다. 원본 컬러 + 깊이를 한 녹화기로 받으면 깊이를 거의 놓친다
 (2026-12-16: 67 초에 깊이 1 장). 압축이면 20 초에 약 8 MB (원본은 약 200 MB).
