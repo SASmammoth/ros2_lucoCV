@@ -44,9 +44,15 @@ def play(context):
     cmd = ['ros2', 'bag', 'play', '--clock', '--rate', lc('rate'), '--topics', *topics]
     for b in bags:
         cmd += ['-i', b]
+    out = []
     if float(lc('start')) > 0:
         cmd += ['--start-offset', lc('start')]
-    out = []
+        # /tf_static 은 bag 맨 앞에 한 번만 있어서 건너뛰면 base_front 등이 사라짐 → 따로 처음부터 (clock 없이)
+        static = ['ros2', 'bag', 'play', '--topics', '/tf_static']
+        for b in bags:
+            static += ['-i', b]
+        out.append(TimerAction(period=float(lc('delay')),
+                               actions=[ExecuteProcess(cmd=static, output='screen')]))
     if compressed:
         for name, base, transport in (('republish_color', COLOR, 'compressed'),
                                       ('republish_depth', DEPTH, 'compressedDepth')):

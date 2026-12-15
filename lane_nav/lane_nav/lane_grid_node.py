@@ -77,6 +77,7 @@ class LaneGridNode(Node):
             tophat_v_min=p('tophat_v_min', 140).value,
             median_px=p('median_px', 5).value,
             tophat_scale=p('tophat_scale', 0.5).value,
+            tophat_blob_min=p('tophat_blob_min', 0).value,
             max_line_width=p('max_line_width', 0.05).value,
             min_blob_area=p('min_blob_area', 0.002).value)
         self.stride = p('pixel_stride', 2).value       # 마스크 픽셀 솎기 (계산량)

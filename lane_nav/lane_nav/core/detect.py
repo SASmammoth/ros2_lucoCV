@@ -10,6 +10,9 @@
   - 먼저 median(median_px, 줄인 영상 기준) 으로 바닥의 촘촘한 무늬를 지움 (안 하면 반사 비친 무늬가 잡힘)
   - top-hat = V − opening(V, 원 tophat_win px): 창보다 좁고 밝은 것만 남음. 넓은 반사는 0 근처
   - 창은 흐려진 근거리 테이프 폭보다 넓게 (848x480 원본 기준 61 px)
+  - 덩어리 단위로 거름 (tophat_blob_min > 0): top-hat 덩어리는 HSV 흰색 픽셀을 하나라도 품거나
+    (밝은 테이프에 이어진 흐린 부분), 평균 top-hat 이 tophat_blob_min 이상일 때만 남긴다.
+    바닥 점검구(금속 판) 테두리는 HSV 흰색이 없고 평균 top-hat 이 약 40, 테이프는 HSV 흰색을 품거나 약 48 이상
 
 카메라 노출과 화이트밸런스는 고정해야 한다 (realsense 파라미터). 임계값은 D435 영상으로 다시 잰다.
 """
@@ -38,6 +41,7 @@ class DetectParams:
     tophat_v_min: int = 140
     median_px: int = 5              # 줄인 영상 기준
     tophat_scale: float = 0.5
+    tophat_blob_min: int = 0        # HSV 흰색이 없는 top-hat 덩어리의 평균 top-hat 하한 (0 이면 안 거름)
     # 바닥 투영 뒤 모양 필터 (m)
     max_line_width: float = 0.05    # 이보다 굵은 덩어리는 버림 (테이프 2.4cm)
     min_blob_area: float = 0.002    # 이보다 작은 덩어리는 버림 (m², 예: 2.4cm x 8cm)
@@ -56,7 +60,7 @@ def color_masks(bgr, p: DetectParams):
         bg = cv2.blur(vv, (p.local_win, p.local_win))
         white &= vv.astype(np.int16) - bg.astype(np.int16) >= p.local_contrast
     if p.tophat_win > 0:
-        white |= tophat_white(ss, vv, p)
+        white = white | tophat_white(ss, vv, p, strong=white)
     yellow = ((hh >= p.yellow_h[0]) & (hh <= p.yellow_h[1])
               & (ss >= p.yellow_s_min) & (vv >= p.yellow_v_min))
     out = []
@@ -71,14 +75,19 @@ def color_masks(bgr, p: DetectParams):
     return out[0], out[1]
 
 
-def tophat_white(ss, vv, p: DetectParams):
-    """주변 바닥보다 밝은 좁은 띠 (bool). 위 docstring 의 '흰색 top-hat'."""
+def tophat_white(ss, vv, p: DetectParams, strong=None):
+    """주변 바닥보다 밝은 좁은 띠 (bool). 위 docstring 의 '흰색 top-hat'.
+
+    strong: HSV 흰색 (bool, 원본 크기). tophat_blob_min > 0 일 때 덩어리를 거르는 데 씀.
+    """
     h, w = vv.shape
     sc = p.tophat_scale if 0.0 < p.tophat_scale < 1.0 else 1.0
     if sc < 1.0:
         size = (max(1, int(w * sc)), max(1, int(h * sc)))
         vv = cv2.resize(vv, size, interpolation=cv2.INTER_AREA)
         ss = cv2.resize(ss, size, interpolation=cv2.INTER_AREA)
+        if strong is not None:
+            strong = cv2.resize(strong.astype(np.uint8), size, interpolation=cv2.INTER_AREA) > 0
     k = p.median_px if p.median_px % 2 else p.median_px + 1
     if k > 1:
         vv, ss = cv2.medianBlur(vv, k), cv2.medianBlur(ss, k)
@@ -87,9 +96,25 @@ def tophat_white(ss, vv, p: DetectParams):
     # 가장자리 복제: 기본 경계값이면 화면 가장자리가 밝게 잡힘
     th = cv2.morphologyEx(vv, cv2.MORPH_TOPHAT, ker, borderType=cv2.BORDER_REPLICATE)
     m = ((th >= p.tophat_min) & (ss <= p.white_s_max) & (vv >= p.tophat_v_min)).astype(np.uint8)
+    if p.tophat_blob_min > 0 and strong is not None:
+        m = keep_blobs(m, th, strong, p.tophat_blob_min)
     if sc < 1.0:
         m = cv2.resize(m, (w, h), interpolation=cv2.INTER_NEAREST)
     return m > 0
+
+
+def keep_blobs(m, th, strong, th_min):
+    """top-hat 덩어리 중 HSV 흰색(strong)을 품거나 평균 top-hat ≥ th_min 인 것만 (uint8 0/1)."""
+    n, lab = cv2.connectedComponents(m, connectivity=8)
+    if n <= 1:
+        return m
+    lab_f = lab.ravel()
+    cnt = np.bincount(lab_f, minlength=n)
+    mean_th = np.bincount(lab_f, weights=th.ravel().astype(float), minlength=n) / np.maximum(cnt, 1)
+    has_strong = np.bincount(lab_f[strong.ravel()], minlength=n) > 0
+    good = has_strong | (mean_th >= th_min)
+    good[0] = False
+    return good[lab].astype(np.uint8)
 
 
 def mask_pixels(mask, stride=1):
