@@ -30,6 +30,9 @@
       pan_fixed_publish: pan_node 가 없는 동안 camera_pan_joint = 0 을 /joint_states 로
                          (bringup pan_fixed:=false 일 때 LucoPanFixed 대신)
     상태: waiting_start -> preparing -> starting -> ... -> stopping -> succeeded | failed: <이유>
+
+  출발 준비 (preparing): [팔 해제] -> [pan_node] -> [격자 초기화 (reset_on_start): /lane_grid_node/reset 뒤
+    새 /lane_grid 가 한 번 올 때까지 기다림 (격자가 로봇 위치를 다시 잡아야 출발 가상 벽이 그려짐)] -> 경로 시작
 """
 import os
 import re
@@ -39,7 +42,7 @@ import time
 
 from action_msgs.msg import GoalStatus
 from nav2_msgs.action import FollowPath
-from nav_msgs.msg import Path
+from nav_msgs.msg import OccupancyGrid, Path
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.executors import ExternalShutdownException
@@ -76,6 +79,8 @@ class LaneDrive(Node):
         self.path_node = p('lane_path_node', 'lane_path_node').value
         self.grid_node = p('lane_grid_node', 'lane_grid_node').value
         self.reset_on_finish = p('reset_on_finish', True).value   # 완주(DONE)하면 경로 / 격자 초기화
+        self.reset_on_start = p('reset_on_start', True).value     # 출발할 때 격자 초기화 (태스크 플래너도)
+        self.grid_wait = p('grid_wait_timeout', 3.0).value        # 초기화 뒤 새 격자를 기다리는 최대 시간
         self.send_rate = p('send_rate', 2.0).value              # 새 경로로 목표를 바꾸는 주기 (Hz)
         self.path_timeout = p('path_timeout', 1.0).value        # 경로가 이만큼 안 오면 정지
         self.hold_timeout = p('hold_timeout', 15.0).value       # lane STOP 이 이만큼 이어지면 실패
@@ -98,6 +103,8 @@ class LaneDrive(Node):
         self.status_pub = self.create_publisher(String, '/lane_drive/status', latched)
         self.create_subscription(Path, '/lane/path', self.on_path, 5)
         self.create_subscription(String, '/lane/state', self.on_state, latched)
+        self.grid_t = -1e9              # 마지막 /lane_grid 받은 시각
+        self.create_subscription(OccupancyGrid, '/lane_grid', self.on_grid, latched)
         self.create_service(Trigger, '/lane_drive/start', self.on_start)
         self.create_service(Trigger, '/lane_drive/cancel', self.on_cancel)
         self.follow = ActionClient(self, FollowPath, self.action_name)
@@ -154,6 +161,9 @@ class LaneDrive(Node):
         self.path = msg
         self.path_t = self.now()
 
+    def on_grid(self, msg):
+        self.grid_t = self.now()
+
     def on_state(self, msg):
         self.lane_text = msg.data
         self.lane_state = msg.data.split(' ', 1)[0] if msg.data else ''
@@ -193,15 +203,26 @@ class LaneDrive(Node):
         self.hold_since, self.aborts, self.retry_at = None, 0, 0.0
         self.block_since, self.last_abort = None, -1e9
         self.lane_state = ''
-        if self.arm_release is None and self.pan_mode != 'node':
-            self.go_starting()
-            return
         self.mode = PREPARE
         self.status('preparing')
-        if self.arm_release is not None:
-            self.set_step('arm', self.arm_release.call_async(Trigger.Request()))
-        else:
-            self.spawn_pan()
+        self.prepare_next('')
+
+    def prepare_next(self, done):
+        """출발 준비 다음 단계: 팔 해제 -> pan_node -> 격자 초기화 -> 경로 시작 (해당 없는 단계는 건너뜀)."""
+        order = ['arm', 'pan', 'grid']
+        for step in order[order.index(done) + 1 if done in order else 0:]:
+            if step == 'arm' and self.arm_release is not None:
+                self.set_step('arm', self.arm_release.call_async(Trigger.Request()))
+                return
+            if step == 'pan' and self.pan_mode == 'node':
+                self.spawn_pan()
+                return
+            if step == 'grid' and self.reset_on_start:
+                if self.grid_reset.service_is_ready():
+                    self.set_step('grid', self.grid_reset.call_async(Trigger.Request()))
+                    return
+                self.get_logger().warn(f'{self.grid_reset.srv_name} 없음: 격자 초기화 없이 출발')
+        self.go_starting()
 
     def go_starting(self):
         self.mode = STARTING
@@ -301,10 +322,7 @@ class LaneDrive(Node):
                              warn=True, stop_path=False)
                     return
                 self.arm_released = True
-                if self.pan_mode == 'node':
-                    self.spawn_pan()
-                else:
-                    self.go_starting()
+                self.prepare_next('arm')
             elif t - self.step_t > self.arm_timeout:
                 self.end('failed: 팔 포트 해제 응답 없음', warn=True, stop_path=False)
         elif self.step == 'pan':
@@ -313,10 +331,24 @@ class LaneDrive(Node):
                 self.end('failed: pan_node 가 바로 꺼짐 (U2D2 를 다른 프로그램이 쓰는지 확인)',
                          warn=True, stop_path=False)
             elif self.pan_node_name in [n for n, _ in self.get_node_names_and_namespaces()]:
-                self.go_starting()
+                self.prepare_next('pan')
             elif t - self.step_t > self.pan_start_timeout:
                 self.end(f'failed: pan_node 가 {self.pan_start_timeout:.0f}초 안에 안 뜸',
                          warn=True, stop_path=False)
+        elif self.step == 'grid':                   # 초기화 응답 -> 새 격자 기다림
+            if self.step_fut.done():
+                self.get_logger().info('출발: 차선 격자 초기화')
+                self.set_step('grid_wait')
+            elif t - self.step_t > self.grid_wait:
+                self.get_logger().warn('격자 초기화 응답 없음: 그대로 출발')
+                self.prepare_next('grid')
+        elif self.step == 'grid_wait':
+            if self.grid_t > self.step_t + 0.05:    # 초기화 뒤 처리된 프레임의 격자
+                self.prepare_next('grid')
+            elif t - self.step_t > self.grid_wait:
+                self.get_logger().warn(f'초기화 뒤 {self.grid_wait:.0f}초 동안 새 격자가 없음 '
+                                       '(카메라 확인): 그대로 출발')
+                self.prepare_next('grid')
 
     def spawn_pan(self):
         self.get_logger().info('pan_node 실행: ' + ' '.join(self.pan_cmd))
