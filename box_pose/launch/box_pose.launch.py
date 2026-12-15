@@ -34,6 +34,7 @@ def generate_launch_description():
     params = os.path.join(get_package_share_directory('box_pose'), 'config', 'box_pose.yaml')
     args = [
         ('camera', 'true'), ('pan', 'true'), ('rsp', 'true'),
+        ('pointcloud', 'false'),                # 포인트클라우드 토픽 (대역폭 큼)
         ('serial_no', "'233522070244'"),        # 헤드 D435
         ('auto_period', '3.0'),                 # 0 이면 ~/estimate 호출 때만 추정
         ('python', venv if os.path.exists(venv) else ''),
@@ -46,11 +47,19 @@ def generate_launch_description():
         'depth_module.depth_profile': '848x480x15',
         'spatial_filter.enable': 'true',
         'temporal_filter.enable': 'true',
+        'pointcloud.enable': LaunchConfiguration('pointcloud'),
     }
     return LaunchDescription(
         [DeclareLaunchArgument(name, default_value=value) for name, value in args] + [
             include('realsense2_camera', 'rs_launch.py', 'camera', camera_args),
             include('luco_vision', 'rsp.launch.py', 'rsp'),
+            # realsense TF 를 URDF 에 연결 (RViz 에서 영상·점군 표시용).
+            # camera_link(왼쪽 IR)는 head_camera_link(본체 앞면 가운데)에서 왼쪽 17.5mm
+            Node(package='tf2_ros', executable='static_transform_publisher',
+                 condition=IfCondition(LaunchConfiguration('camera')),
+                 arguments=['--x', '-0.0023', '--y', '0.0175', '--z', '0',
+                            '--frame-id', 'head_camera_link',
+                            '--child-frame-id', 'camera_link']),
             Node(package='luco_vision', executable='pan_state_node', output='screen',
                  condition=IfCondition(LaunchConfiguration('pan'))),
             Node(package='box_pose', executable='box_pose_node', output='screen',

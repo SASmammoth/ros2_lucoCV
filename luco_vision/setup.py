@@ -11,8 +11,6 @@ setup(
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
         ('share/' + package_name + '/launch', ['launch/rsp.launch.py']),
-        ('share/' + package_name + '/scripts', ['scripts/luco_net.sh']),
-        ('share/' + package_name + '/config/dds', ['config/dds/cyclonedds_luco.xml']),
     ],
     install_requires=['setuptools'],
     zip_safe=True,

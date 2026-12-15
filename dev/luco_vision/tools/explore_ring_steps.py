@@ -13,7 +13,7 @@ import cv2
 import matplotlib.pyplot as plt
 import numpy as np
 
-LIB_DIR = "./tools/"                                # ring_lib.py가 있는 폴더
+LIB_DIR = "~/ros2_lucoCV/src/luco_vision/tools/"                                # ring_lib.py가 있는 폴더
 IMG_PATH = str(Path.home() / "datasets/rescue_hazmat/raw/cap_20261125_201830_430.jpg")
 POLY_SOURCE = "model"                        # "model" 또는 "label"
 MODEL_PATH = "~/luco_ws/model/seg_openvino_model"   # POLY_SOURCE="model"일 때 (tools/paths.py와 같은 위치)

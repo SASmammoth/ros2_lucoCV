@@ -7,7 +7,7 @@ setup(
     data_files=[
         ('share/ament_index/resource_index/packages', ['resource/box_pose']),
         ('share/box_pose', ['package.xml']),
-        ('share/box_pose/config', ['config/box_pose.yaml', 'config/box_pose.rviz']),
+        ('share/box_pose/config', ['config/box_pose.yaml']),
         ('share/box_pose/launch', ['launch/box_pose.launch.py']),
     ],
     install_requires=['setuptools'],

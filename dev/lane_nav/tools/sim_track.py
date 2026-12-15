@@ -10,11 +10,11 @@
   - 기록: 실제 테이프(안쪽 가장자리)와 로봇 외형 사이 최소 여유. 궤적과 외형을 그림으로 저장
 
 사용 예 (워크스페이스 아무 곳에서나):
-  python3 src/lane_nav/tools/sim_track.py                       # 노이즈 없이 1회 (바퀴 외형, pan 켬)
-  python3 src/lane_nav/tools/sim_track.py --noise --runs 20     # 노이즈 20회
-  python3 src/lane_nav/tools/sim_track.py --full-map            # 트랙 전체를 알 때의 중심선 여유만
-  python3 src/lane_nav/tools/sim_track.py --pitch 45 --width 640 --hfov 55   # 지금 카메라 설정
-  python3 src/lane_nav/tools/sim_track.py --footprint 0.37 0.31 0.46 --pan off  # 몸체 외형, pan 고정
+  python3 src/dev/lane_nav/tools/sim_track.py                       # 노이즈 없이 1회 (바퀴 외형, pan 켬)
+  python3 src/dev/lane_nav/tools/sim_track.py --noise --runs 20     # 노이즈 20회
+  python3 src/dev/lane_nav/tools/sim_track.py --full-map            # 트랙 전체를 알 때의 중심선 여유만
+  python3 src/dev/lane_nav/tools/sim_track.py --pitch 45 --width 640 --hfov 55   # 지금 카메라 설정
+  python3 src/dev/lane_nav/tools/sim_track.py --footprint 0.37 0.31 0.46 --pan off  # 몸체 외형, pan 고정
 """
 import argparse
 from collections import deque
@@ -27,8 +27,9 @@ import time
 import numpy as np  # noqa: I100
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..'))
-sys.path.insert(0, os.path.join(HERE, '..', 'test'))
+PKG = os.path.join(HERE, '..', '..', '..', 'lane_nav')  # 실제 패키지 위치
+sys.path.insert(0, PKG)
+sys.path.insert(0, os.path.join(PKG, 'test'))
 
 from lane_nav.core import center_path, detect, finish, footprint, ground  # noqa: E402, I100
 from lane_nav.core.lane_grid import GridParams, LaneGrid  # noqa: E402

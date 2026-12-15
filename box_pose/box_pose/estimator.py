@@ -1,4 +1,4 @@
-"""프레임 하나 → 상자별 자세, 여러 프레임 → 최종 결과. node.py 와 run_offline.py 가 공용."""
+"""프레임 하나 → 상자별 자세, 여러 프레임 → 최종 결과. node.py 가 사용."""
 from dataclasses import dataclass
 
 import numpy as np

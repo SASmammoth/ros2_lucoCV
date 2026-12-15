@@ -14,14 +14,12 @@ openvino 는 venv 에 설치: `python3 -m venv --system-site-packages ~/venvs/vi
 ## 실행
 
 ```bash
-source ~/luco_ws/src/lucoCV/luco_vision/scripts/luco_net.sh   # 다른 PC에서 볼 때
 source ~/luco_ws/install/setup.bash
 ros2 launch box_pose box_pose.launch.py
 ```
 
 - 결과: `/box_pose_node/boxes` (JSON), `/box_pose_node/markers`, `/box_pose_node/debug/compressed`
 - 한 번만 추정: `ros2 service call /box_pose_node/estimate std_srvs/srv/Trigger`
-- RViz: `rviz2 -d config/box_pose.rviz`
 - 설정(상자 치수, 카메라 오프셋 등): `config/box_pose.yaml`
 
 ## 시험

@@ -5,7 +5,7 @@
 
 | 단계 | 내용 | 상태 |
 |---|---|---|
-| 1 | ROS 없는 코어(`lane_nav/core/`) + 합성 트랙 시뮬레이션(`tools/sim_track.py`) | 완료 |
+| 1 | ROS 없는 코어(`lane_nav/core/`) + 합성 트랙 시뮬레이션(`dev/lane_nav/tools/sim_track.py`) | 완료 |
 | 2 | `lane_grid_node`: 로봇을 천천히 움직이며 rviz 로 차선 위치 확인 (자율 주행 없음) | 노드 완료, 로봇 확인 전 |
 | 3 | `lane_path_node` + `pan_node`(luco_vision): 중심 경로·카메라 pan, rviz 확인 (자율 주행 없음) | 노드 완료, 로봇 확인 전 |
 | 4 | Nav2 RPP 연결, 저속 주행 | |
@@ -20,7 +20,6 @@
 - 외형: 대회 기준 "바퀴가 선에 닿으면" → 바퀴 외형 0.584 x 0.424 m (`core/footprint.py`).
 - 카메라 pan: 기계 제한 가운데 기준 ±45° → `pan_node` 는 ±43° 로 자름. `lane_path_node` 가 경로 1 m 앞 점 쪽을
   `/lane/pan_target` 으로 보냄 (135° 코너에서 다음 차로를 보려면 필요, sim_track). U2D2 는 한 프로그램만 쓸 수 있음.
-- DDS: 로봇과 같은 CycloneDDS 로 (`luco_net.sh`). 노트북 기본 Fast DDS 에서는 큰 영상이 자주 끊김.
 
 ## 2단계 실행 (로봇 PC 명령은 직접 실행)
 
@@ -52,7 +51,7 @@ ros2 launch lane_nav lane_nav.launch.py
 ### 2. 보기 (노트북)
 
 ```bash
-source ~/ros2_lucoCV/src/luco_vision/scripts/luco_net.sh && rviz2 -d ~/ros2_lucoCV/install/lane_nav/share/lane_nav/rviz/lane_nav.rviz
+rviz2
 ```
 
 ### 3. 확인 순서 (명세 11.4)
@@ -89,7 +88,7 @@ ros2 bag record -o lane_$(date +%m%d_%H%M) /head/camera/color/image_raw /head/ca
 
 ```bash
 cd ~/ros2_lucoCV/src/lane_nav && python3 -m pytest test/test_core.py -q
-python3 tools/sim_track.py --noise --runs 20      # 폐루프 시뮬레이션, 그림은 ~/ros2_lucoCV/lane_sim_out/
+python3 ../dev/lane_nav/tools/sim_track.py --noise --runs 20      # 폐루프 시뮬레이션, 그림은 ~/ros2_lucoCV/lane_sim_out/
 ```
 
 

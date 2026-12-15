@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import open3d as o3d
 
-root = Path(__file__).resolve().parents[1]
+root = Path(__file__).resolve().parents[3] / 'box_pose'  # 실제 패키지 위치
 sys.path[:0] = [str(root), str(root / 'test')]
 from box_pose.box_fit import BoxSpec, FitParams, fit_box  # noqa: E402
 from synth_cloud import cloud, FLOOR_Z, head_camera, slabs  # noqa: E402
