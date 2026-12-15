@@ -5,28 +5,49 @@
     ROS_DOMAIN_ID=79 ros2 run lane_nav hsv_probe
     ros2 run lane_nav hsv_probe --ros-args -p raw:=true      # 압축 안 한 영상 (정확, 유선 권장)
 
+슬라이더 시작값 = 설치된 lane_nav.yaml (params_file 로 바꿀 수 있음).
+
 마우스 왼쪽 클릭: 그 점 주변 5x5 의 HSV 중앙값을 출력 (테이프, 바닥, 바닥 반사를 각각 찍어 볼 것)
 키: p = 지금 슬라이더 값을 lane_nav.yaml 형식으로 출력, space = 멈춤/재개, q / ESC = 종료
 """
+import os
 import threading
 
+from ament_index_python.packages import get_package_share_directory
 import cv2
 import numpy as np
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CompressedImage, Image
+import yaml
 
 from .core import detect
 from .ros_util import image_to_numpy
 
 WIN = 'hsv_probe'
 SLIDERS = [  # (이름, 기본값, 최댓값)
-    ('white_s_max', 60, 255), ('white_v_min', 220, 255),
+    ('white_s_max', 60, 255), ('white_v_min', 180, 255),
     ('yellow_h_lo', 20, 179), ('yellow_h_hi', 35, 179),
     ('yellow_s_min', 80, 255), ('yellow_v_min', 80, 255),
     ('roi_top_%', 0, 90), ('local_contrast', 0, 80),
 ]
+
+
+def yaml_defaults(path):
+    """lane_nav.yaml 의 lane_grid_node 값으로 슬라이더 시작값을 만든다 (없으면 코드 기본값)."""
+    try:
+        with open(path) as f:
+            p = yaml.safe_load(f)['lane_grid_node']['ros__parameters']
+    except (OSError, KeyError, TypeError, yaml.YAMLError):
+        return {}
+    keys = ('white_s_max', 'white_v_min', 'yellow_s_min', 'yellow_v_min', 'local_contrast')
+    out = {k: int(p[k]) for k in keys if k in p}
+    if 'yellow_h' in p:
+        out['yellow_h_lo'], out['yellow_h_hi'] = (int(v) for v in p['yellow_h'])
+    if 'roi_top_ratio' in p:
+        out['roi_top_%'] = int(round(float(p['roi_top_ratio']) * 100))
+    return out
 
 
 class Probe(Node):
@@ -34,6 +55,9 @@ class Probe(Node):
         super().__init__('hsv_probe')
         raw = self.declare_parameter('raw', False).value
         topic = self.declare_parameter('topic', '/head/camera/color/image_raw').value
+        default_yaml = os.path.join(get_package_share_directory('lane_nav'), 'config',
+                                    'lane_nav.yaml')
+        self.params_file = self.declare_parameter('params_file', default_yaml).value
         self.frame = None
         self.lock = threading.Lock()
         if raw:
@@ -58,8 +82,11 @@ def main():
     node = Probe()
     threading.Thread(target=rclpy.spin, args=(node,), daemon=True).start()
     cv2.namedWindow(WIN, cv2.WINDOW_NORMAL)
+    start = yaml_defaults(node.params_file)
+    node.get_logger().info(f'슬라이더 시작값: {node.params_file}' if start else
+                           '슬라이더 시작값: 코드 기본값 (yaml 을 못 읽음)')
     for name, val, mx in SLIDERS:
-        cv2.createTrackbar(name, WIN, val, mx, lambda _: None)
+        cv2.createTrackbar(name, WIN, start.get(name, val), mx, lambda _: None)
     state = {'img': None, 'paused': False}
 
     def on_mouse(ev, x, y, flags, _):
