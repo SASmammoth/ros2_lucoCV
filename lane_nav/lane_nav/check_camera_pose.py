@@ -22,6 +22,7 @@ import time
 import numpy as np
 import rclpy
 from rclpy.duration import Duration
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
@@ -51,6 +52,12 @@ def robust_plane(pts, iters=3, tol=0.01):
         if keep.sum() < 200:
             break
     return r, keep
+
+
+def pan_from_tf(T_raw):
+    """TF 로 본 실제 pan 각도 (camera_pan_joint 부호, deg): 광축의 수평 방향이 정면에서 돈 각도."""
+    z = T_raw[:3, 2]                        # optical z (광축) 의 base 방향
+    return -math.degrees(math.atan2(z[1], z[0]))
 
 
 def expected_pose(T_raw, offset, camera_deg, mount_deg):
@@ -122,6 +129,7 @@ class CheckCameraPose(Node):
         self.pts, self.T_raw = [], None
         self.samples = []               # (pan°, T_raw, (높이, 피치, 롤), 잔차 mm)
         self.checked_pan = False
+        self.t_start = time.monotonic()
         self.create_timer(0.1, self.on_timer)
         self.get_logger().info(f'pan {self.sweep}° 에서 각각 바닥 {self.frames} 프레임')
 
@@ -129,11 +137,20 @@ class CheckCameraPose(Node):
         self.K = np.array(msg.k, float).reshape(3, 3)
 
     def on_timer(self):
-        if not self.checked_pan and time.monotonic() - self.step_t > 1.0:
-            self.checked_pan = True             # 구독자 발견에 시간이 걸려 1초 뒤 확인
-            if len(self.sweep) > 1 and self.pan_pub.get_subscription_count() == 0:
-                self.get_logger().warn('pan 목표 구독자 없음 (pan_node 확인). 지금 pan 으로만 잰다')
+        if not self.checked_pan and len(self.sweep) > 1:
+            # CycloneDDS 유니캐스트에서는 상대 노드를 찾는 데 몇 초 걸릴 수 있음 → 최대 5초 기다림
+            waited = time.monotonic() - self.t_start
+            if self.pan_pub.get_subscription_count() > 0:
+                self.checked_pan = True
+                self.step_t = time.monotonic()      # 이때부터 pan 이동 + settle
+            elif waited > 5.0:
+                self.checked_pan = True
+                self.get_logger().warn(
+                    'pan 목표 구독자 없음 (pan_node 확인: ros2 node list | grep pan). '
+                    '지금 pan 으로만 잰다')
                 self.sweep = [float('nan')]
+            else:
+                return
         if self.step >= len(self.sweep):
             return
         target = self.sweep[self.step]
@@ -141,7 +158,9 @@ class CheckCameraPose(Node):
             self.pan_pub.publish(Float64(data=math.radians(target)))   # 끊기면 pan_node 가 가운데로
 
     def collecting(self):
-        return self.step < len(self.sweep) and time.monotonic() - self.step_t > self.settle
+        ready = self.checked_pan or len(self.sweep) <= 1
+        return ready and self.step < len(self.sweep) and \
+            time.monotonic() - self.step_t > self.settle
 
     def on_depth(self, msg):
         if self.K is None or not self.collecting():
@@ -175,9 +194,9 @@ class CheckCameraPose(Node):
         r, keep = robust_plane(pts)
         rms = float(np.sqrt(np.mean((pts[keep] @ r['normal'] + r['height']) ** 2)))
         meas = plane_pose(r['normal'], r['height'])
-        pan = self.sweep[self.step]
+        pan = pan_from_tf(self.T_raw)           # 명령값이 아니라 TF 로 본 실제 각도
         self.samples.append((pan, self.T_raw, meas, rms * 1000))
-        self.get_logger().info(f'pan {pan:+.0f}°: 높이 {meas[0]:.3f} m  피치 {meas[1]:.2f}°  '
+        self.get_logger().info(f'pan {pan:+.1f}° (TF): 높이 {meas[0]:.3f} m  피치 {meas[1]:.2f}°  '
                                f'롤 {meas[2]:+.2f}°  (잔차 {rms * 1000:.1f} mm)')
         self.pts, self.T_raw = [], None
         self.step += 1
@@ -196,7 +215,7 @@ class CheckCameraPose(Node):
         for pan, T_raw, (h, mp, mr), _ in self.samples:
             eh, ep, er = expected_pose(T_raw, off, self.camera_deg, self.mount_deg)
             worst = max(worst, abs(mp - ep), abs(mr - er))
-            log(f'pan {pan:+4.0f}°  측정 높이 {h:.3f} 피치 {mp:6.2f} 롤 {mr:+.2f} | '
+            log(f'pan {pan:+5.1f}°  측정 높이 {h:.3f} 피치 {mp:6.2f} 롤 {mr:+.2f} | '
                 f'기대 {eh:.3f} {ep:6.2f} {er:+.2f} | 차이 {(h - eh) * 1000:+.0f} mm '
                 f'{mp - ep:+.2f}° {mr - er:+.2f}°')
         log('기준(대략): 높이 ±10 mm, 피치 · 롤 ±0.5° 안이면 OK (피치 0.5° = 1 m 앞에서 약 3 cm)')
@@ -205,7 +224,8 @@ class CheckCameraPose(Node):
             raise SystemExit
         samples = [(T, m[1], m[2]) for _, T, m, _ in self.samples]
         x0 = self.camera_deg + self.mount_deg
-        use_mount = len({round(s[0]) for s in self.samples if math.isfinite(s[0])}) >= 3
+        pans = [s[0] for s in self.samples]
+        use_mount = len(pans) >= 3 and max(pans) - min(pans) >= 30.0     # 실제로 돌았을 때만
         x, res = fit_corrections(samples, off, x0, False)
         if use_mount:
             xm, rm = fit_corrections(samples, off, x0, True)
@@ -226,7 +246,7 @@ def main():
     node = CheckCameraPose()
     try:
         rclpy.spin(node)
-    except (KeyboardInterrupt, SystemExit):
+    except (KeyboardInterrupt, SystemExit, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
