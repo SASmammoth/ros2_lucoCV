@@ -6,6 +6,7 @@
 
 손목 카메라도 팀원 설정(컬러 640x480x15)으로 같이 띄운다 (GUI 영상 유지). 끄려면 wrist:=false.
 카메라 노출 / 화이트밸런스 고정: auto_exposure:=false exposure:=<값> gain:=<값> auto_wb:=false white_balance:=<값>
+자동 노출은 기본으로 fps 우선 (ae_priority:=false, rgb_camera.auto_exposure_priority). 예전 동작은 ae_priority:=true
 
 pan: control = pan_node (모터를 /lane/pan_target 으로 돌림, 각도 발행) / state = pan_state_node (읽기만, 고정)
      / none = 이미 다른 노드가 각도를 발행할 때. U2D2 는 한 프로그램만 쓸 수 있음.
@@ -47,6 +48,9 @@ def cameras(context):
         'depth_module.depth_profile': lc('depth_profile'),
         'align_depth.enable': True,
         'rgb_camera.enable_auto_exposure': lc('auto_exposure') == 'true',
+        # 자동 노출이 노출을 확보하려고 fps 를 낮추지 않게 (끄면 15 fps 유지, 대신 gain 을 올림).
+        # 2026-12-16: 켜져 있으면 어두운 카펫에서 9 fps + 흔들림. 끄고 15 fps, 선명도 약 +50%
+        'rgb_camera.auto_exposure_priority': lc('ae_priority') == 'true',
         'rgb_camera.enable_auto_white_balance': lc('auto_wb') == 'true',
         '.camera.color.image_raw.compressed.jpeg_quality': JPEG_QUALITY,
     }
@@ -110,6 +114,8 @@ def generate_launch_description():
                               description='auto_exposure:=false 일 때. 0.1 ms 단위 (블러 줄이려면 50~100)'),
         DeclareLaunchArgument('gain', default_value='64',
                               description='auto_exposure:=false 일 때 (어두우면 올림, 최대 128)'),
+        DeclareLaunchArgument('ae_priority', default_value='false',
+                              description='자동 노출이 fps 를 낮춰서라도 노출을 확보할지 (false = 15 fps 유지)'),
         DeclareLaunchArgument('auto_wb', default_value='true'),
         DeclareLaunchArgument('white_balance', default_value='4600'),
         DeclareLaunchArgument('pan', default_value='control',
