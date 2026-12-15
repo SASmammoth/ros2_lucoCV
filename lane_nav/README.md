@@ -1,0 +1,92 @@
+# lane_nav — D435 차선 경계 주행
+
+흰 차선을 "넘으면 안 되는 벽"으로 격자(`/lane_grid`)에 넣고, 차로 중심선을 따라 노란 선까지 주행한다.
+명세: `lane_nav_spec.md` (명세와 달라진 점은 코드 주석과 아래 "명세와 다른 점").
+
+| 단계 | 내용 | 상태 |
+|---|---|---|
+| 1 | ROS 없는 코어(`lane_nav/core/`) + 합성 트랙 시뮬레이션(`tools/sim_track.py`) | 완료 |
+| 2 | `lane_grid_node`: 로봇을 천천히 움직이며 rviz 로 차선 위치 확인 (자율 주행 없음) | 노드 완료, 로봇 확인 전 |
+| 3 | `lane_path_node`: 중심 경로 rviz 확인 | |
+| 4 | Nav2 RPP 연결, 저속 주행 | |
+
+## 로봇 구성 (팀원 코드 기준, 2026-12-15)
+
+- 정면 = 카메라 쪽 = `base_front` (+x). `front_drive` 가 `base_footprint` 를 yaw 180° 로 발행.
+- 헤드 D435: 바닥에서 약 0.28 m, **피치 45°**, 컬러 **848x480** (16:9, 가로 화각 69°) + 정렬 깊이.
+  바닥은 로봇 중심에서 약 0.43 ~ 0.93 m 보인다 (화면 전체가 바닥 → `roi_top_ratio: 0`).
+- 카메라 TF: realsense frame_id 는 URDF 와 안 이어짐 → URDF `head_camera_optical_frame` + 렌즈 오프셋(`camera_offset`).
+  pan 관절 각도는 `pan_state_node`(luco_vision)가 발행해야 TF 가 이어진다.
+- 외형: 대회 기준 "바퀴가 선에 닿으면" → 바퀴 외형 0.584 x 0.424 m (`core/footprint.py`).
+
+## 2단계 실행 (로봇 PC 명령은 직접 실행)
+
+### 0. 코드 받기 / 빌드 (로봇 PC)
+
+```bash
+cd ~/luco_ws/src/lucoCV && git pull
+cd ~/luco_ws && colcon build --symlink-install --packages-select lane_nav && source install/setup.bash
+```
+
+### 1. 실행 (로봇 PC, 터미널 2개)
+
+헤드 카메라를 우리 설정으로 띄우므로 bringup 은 카메라 없이 켠다 (손목 카메라는 lane_nav.launch.py 가 팀원 설정으로 같이 띄움).
+
+```bash
+ros2 launch luco_bringup luco.launch.py with_cameras:=false
+```
+
+```bash
+ros2 launch lane_nav lane_nav.launch.py
+```
+
+- `pan_state_node` 가 이미 떠 있으면 `pan:=false`.
+- 노출 / 화이트밸런스 고정 (값은 hsv_probe 로 정한 뒤): `auto_exposure:=false exposure:=<값> auto_wb:=false white_balance:=<값>`
+- 정상이면 2초마다 `frames .. hits .. walls .. ms avg ..` 로그. `TF 실패` 가 나오면 `base_front` / pan TF 확인.
+
+### 2. 보기 (노트북)
+
+```bash
+source ~/ros2_lucoCV/src/luco_vision/scripts/luco_net.sh && rviz2 -d ~/ros2_lucoCV/install/lane_nav/share/lane_nav/rviz/lane_nav.rviz
+```
+
+### 3. 확인 순서 (명세 11.4)
+
+1. **카메라 장착 확인** (로봇을 평평한 바닥에, 화면 아래쪽이 바닥만 보이게):
+   `ros2 run lane_nav check_camera_pose` → 측정 높이·피치·롤과 URDF 값 차이. 높이 ±10 mm, 피치·롤 ±0.5° 안이면 OK.
+   벗어나면 URDF(`luco_description`) 카메라 값을 고쳐야 벽이 맞는다 (피치 0.5° = 1 m 앞에서 약 3 cm).
+2. **색 임계값** (노트북): `ros2 run lane_nav hsv_probe` → 테이프 / 바닥 / 바닥 반사를 클릭해 HSV 확인,
+   슬라이더로 마스크를 맞추고 `p` 로 출력한 값을 `config/lane_nav.yaml` 에.
+3. **정지 상태 정확도**: rviz 의 차선과 줄자 실측 비교 → 1 m 에서 ≤ 2 cm.
+4. **이동**: 조이스틱으로 아주 천천히 3 m (감속비 28.75 라 손으로 밀기 어려움) → 벽이 두 줄로 겹치지 않는지 (≤ 2 cm).
+5. **회전**: 트랙 밖에서 좌우 30° → 벽이 번지지 않는지.
+6. 서비스: `ros2 service call /lane_grid_node/start_walls std_srvs/srv/Trigger` (출발 가상 벽),
+   `ros2 service call /lane_grid_node/reset std_srvs/srv/Trigger` (비우기).
+
+### 4. rosbag (이후 튜닝용)
+
+```bash
+ros2 bag record -o lane_$(date +%m%d_%H%M) /head/camera/color/image_raw /head/camera/aligned_depth_to_color/image_raw /head/camera/color/camera_info /diff_drive_controller/odom /joint_states /tf /tf_static
+```
+
+## 노트북에서 시험 (ROS 없이 / 로봇 없이)
+
+```bash
+cd ~/ros2_lucoCV/src/lane_nav && python3 -m pytest test/test_core.py -q
+python3 tools/sim_track.py --noise --runs 20      # 폐루프 시뮬레이션, 그림은 ~/ros2_lucoCV/lane_sim_out/
+```
+
+## 명세와 다른 점 (시뮬레이션·시험으로 정함)
+
+| 항목 | 명세 | 지금 | 이유 |
+|---|---|---|---|
+| `keep_dist` | 1.5 m | 2.5 m | 시야가 좁아 벽이 멀리서 한 번 보이고 빠짐 → 코너 전에 지워짐 |
+| 새는지 검사 · 경로 비용 | 벽까지 거리 D | 벽 또는 못 본 칸까지 거리 | 시야 끝을 "샜다"고 오판, 안 보인 코너 안쪽으로 일찍 꺾음 |
+| known | 한 번 보이면 | 2 프레임 | 벽(S_on = 2번)보다 먼저 known 이 되어 선 너머로 샘 |
+| 뒤쪽 가상 벽 | ±0.6 m 고정 | 양쪽 벽까지 | 급한 코너에서 틈으로 지나온 차로로 샘. 목표 칸도 로봇 앞쪽만 |
+| 경로 | 가운데 + 가우시안 | + 시작 방향 고정, 외형 보정 | 출발 꺾임, 긴 직사각형이 커브에서 모서리를 깎음 |
+| 노란 선 확정 뒤 | — | 노란 선 너머 칸은 채우지 않음 | 멀리 보는 각도에서 노란 선 너머로 샘 |
+| `roi_top_ratio` | 0.3 | 0 | 피치 45° 는 화면 전체가 바닥, 0.3 이면 양쪽 선이 잘림 |
+| 영상 구독 QoS | sensor_data | reliable | realsense 발행과 같게, best effort 로는 큰 영상이 안 넘어옴 |
+| 카메라 pan | — | 경로 쪽으로 돌림 (시뮬레이션) | 135° 코너에서 다음 차로가 화각 밖. 모터 제어 노드는 아직 없음 |
+| 제어 | MPPI | Nav2 RPP (4단계) | NUC 에서 MPPI 가 10 Hz 도 안 나옴 (팀원 기록) |

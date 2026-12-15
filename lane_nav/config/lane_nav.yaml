@@ -1,0 +1,63 @@
+# lane_nav 파라미터 (명세 13장 + 1단계 시뮬레이션에서 바뀐 값). 값은 실측 전 시작값.
+lane_grid_node:
+  ros__parameters:
+    # 토픽 / 프레임 (헤드 D435 = /head/camera, lane_nav.launch.py 가 848x480 + 정렬 깊이로 띄움)
+    color_topic: /head/camera/color/image_raw
+    depth_topic: /head/camera/aligned_depth_to_color/image_raw
+    info_topic: /head/camera/color/camera_info
+    odom_frame: odom                # lio_world(FAST-LIO)도 시험해 볼 것
+    base_frame: base_front          # front_drive 가 발행 (base_footprint 를 yaw 180°, 카메라 쪽이 +x)
+    optical_frame: head_camera_optical_frame    # URDF (realsense frame_id 는 URDF 와 안 이어짐)
+    camera_offset: [-0.0325, 0.0, -0.0023]      # optical_frame → 컬러 렌즈 (box_pose 와 같은 값)
+    use_depth: true
+    qos_reliable: true              # realsense 기본 발행(reliable)과 같게
+    depth_scale: 0.001
+    sync_slop: 0.03
+    tf_timeout: 0.05
+    rate: 10.0
+    z_floor: 0.0                    # base_front 는 바닥 높이
+
+    # 검출 — D435 영상으로 다시 잴 것 (ros2 run lane_nav hsv_probe)
+    roi_top_ratio: 0.0              # 피치 45°: 화면 전체가 바닥 (지평선 없음). 명세 0.3 은 양쪽 선을 잘라 냄
+    white_s_max: 60
+    white_v_min: 220
+    yellow_h: [20, 35]
+    yellow_s_min: 80
+    yellow_v_min: 80
+    local_contrast: 0               # 고정 임계값으로 안 되면 20 정도부터
+    max_line_width: 0.05
+    min_blob_area: 0.002
+    pixel_stride: 2
+
+    # 투영
+    d_min: 0.3                      # 피치 45°: 바닥은 로봇 중심에서 약 0.43 ~ 0.93 m 보임
+    d_max: 2.0
+    h_tol0: 0.03
+    h_tol1: 0.01
+    vis_margin: 10
+    vis_depth_tol: 0.05
+
+    # 격자
+    size: 3.0
+    resolution: 0.02
+    a_hit: 2.0
+    a_miss: 1.0
+    s_max: 10.0
+    s_on: 4.0
+    s_off: 1.0
+    keep_dist: 2.5                  # 명세 1.5 → 2.5 (시야가 좁아 코너 전에 지워짐, sim_track)
+    k_rot: 0.0
+    gap_close: 0.10
+    known_min: 2
+
+    # 출발 가상 벽 (7.4)
+    start_side_y: 0.31
+    start_rear: 0.31                # 회전 중심 → 몸체 뒤끝 (라이다 쪽)
+    start_rear_gap: 0.05
+    start_side_front: 0.6
+
+    # 노란 선
+    finish_min_len: 0.40
+    finish_min_angle: 60.0
+    finish_frames: 5
+    debug_jpeg_quality: 70
