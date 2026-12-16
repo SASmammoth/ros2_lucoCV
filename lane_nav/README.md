@@ -78,21 +78,33 @@ ros2 param set /camera_calib_tf enable true
 ros2 param set /camera_calib_tf mount_correction_deg "[-0.35, -3.10]"   # 손으로 (파일엔 저장 안 함)
 ```
 
-**보정값 재기 (GUI 버튼용)**: `~/calibrate` (std_srvs/Trigger) 가 `check_camera_pose` 를 실행한다.
-`pan_node` 가 있으면 pan 을 돌려 두 보정을 다 재고, 없으면(브링업만 켠 상태) 지금 pan 으로
-**카메라 보정만** 다시 맞춘다 (pan 축 보정은 그대로, `camera_only:=true`). 저장되면 바로 TF 에 들어간다.
-로봇을 평평한 바닥에 두고 카메라 앞 1 m 를 비운 뒤 부를 것.
+**보정값 재기 (GUI 버튼용, luco_monitor `CAM CALIB`)**: `camera_calib_tf` 의 Trigger 서비스가 `check_camera_pose` 를 실행한다.
+로봇을 평평한 바닥에 두고 카메라 앞 1 m 를 비운 뒤 부를 것. 저장되면 바로 TF 에 들어간다.
+
+| 서비스 | GUI 버튼 | 하는 일 |
+|---|---|---|
+| `~/calibrate_camera` | `ANGLE` | pan_node 를 켜서 pan −40/0/+40° 로 재고 **카메라 각도만** (pan 축 보정은 그대로, `fit:=camera`) |
+| `~/calibrate_mount` | `AXIS+ANGLE` | pan_node 를 켜서 돌려 재고 **pan 축 + 카메라 각도** 둘 다 (`fit:=both`) |
+| `~/calibrate` | `ANGLE (PAN FIXED)` | pan_node 없이 지금 pan 으로 카메라 각도만 (`camera_only:=true`, 이전 동작) |
+
+- pan_node 가 이미 떠 있으면 그것을 쓰고 끄지 않는다. 없으면 `[arm_release_service]` → pan_node 실행 → 재기 →
+  pan_node 종료(가운데 + 포트 닫음) → `[arm_acquire_service]` → 그 뒤에 결과 (`lane_drive` 의 `pan_mode:=node` 와 같은 순서).
+- pan_node 와 팔은 같은 U2D2: 팔 드라이버가 포트를 쥐고 있으면 pan_node 가 바로 꺼져 `failed` (그때는 `ANGLE (PAN FIXED)`).
+- 고정 pan(`LucoPanFixed`)이 `camera_pan_joint` 를 같이 내면 TF 가 튐 → bringup `pan_fixed:=false`
+  (`lane_drive` 의 `pan_fixed_publish` 는 다른 pan_node 가 떠 있으면 알아서 쉼).
+- 차선 주행 중(`/lane_drive/status` 가 진행 중)에는 거절한다.
+- 파라미터: `pan_node_cmd`, `pan_node_name`, `pan_start_timeout`(10 초), `arm_release_service`, `arm_acquire_service`, `arm_service_timeout`.
 
 | `/camera_calib/status` | 뜻 |
 |---|---|
-| `running` | 재는 중 (15~30 초) |
+| `running`, `running: <단계>` | 재는 중 (15~40 초. 단계: 팔 U2D2 해제 / pan_node 켜는 중 / 재는 중 / pan 가운데로) |
 | `ok: ...` | 지금 보정이 맞음 (저장 안 함) |
 | `saved: ...` | 새 보정값 저장 → TF 에 바로 적용 |
 | `not_saved: <이유>` | 저장 안 함 (바닥이 평평하지 않음, 바뀐 양이 `max_change_deg` 2° 초과 등) |
 | `failed: <이유>` | 깊이 영상 / TF 없음 (`timeout` 60 초) |
 
 ```bash
-ros2 service call /camera_calib_tf/calibrate std_srvs/srv/Trigger    # 이미 재는 중이면 success=false
+ros2 service call /camera_calib_tf/calibrate_mount std_srvs/srv/Trigger   # 이미 재는 중이면 success=false
 ros2 topic echo /camera_calib/status
 ```
 

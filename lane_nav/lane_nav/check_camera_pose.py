@@ -17,6 +17,8 @@ URDF 를 실제 값으로 고치면 보정 파일을 지우고 yaml 값을 0 으
     ros2 run lane_nav check_camera_pose                                  # pan −40°, 0°, +40°
     ros2 run lane_nav check_camera_pose --ros-args -p pan_sweep_deg:="[0.0]"     # pan 안 돌림 (저장 안 함)
     ros2 run lane_nav check_camera_pose --ros-args -p save:=false        # 저장하지 않고 출력만
+    ros2 run lane_nav check_camera_pose --ros-args -p fit:=camera        # 돌려 재되 카메라 보정만
+    ros2 run lane_nav check_camera_pose --ros-args -p fit:=both          # pan 축 + 카메라 보정 둘 다
     ros2 run lane_nav check_camera_pose --ros-args -p camera_correction_deg:="[a, b]" \\
         -p mount_correction_deg:="[c, d]"                                # 이 값을 기대값으로 확인
 
@@ -139,6 +141,11 @@ class CheckCameraPose(Node):
         pan_topic = p('pan_topic', '/lane/pan_target').value
         # pan 을 못 돌렸을 때(pan_node 없음): true 면 pan 축 보정은 그대로 두고 카메라 보정만 저장
         self.camera_only = p('camera_only', False).value
+        # 무엇을 맞출지: auto(기본) = pan 을 돌렸으면 pan 축 보정이 도움이 될 때만 같이,
+        # camera = pan 을 돌려도 카메라 보정만 (pan 축 보정은 그대로), both = pan 축 + 카메라 (돌려야 함)
+        self.fit = p('fit', 'auto').value
+        if self.fit not in ('auto', 'camera', 'both'):
+            raise SystemExit(f'fit 은 auto / camera / both: {self.fit}')
         self.max_change = p('max_change_deg', 2.0).value       # camera_only: 이보다 크게 바뀌면 저장 안 함
         self.max_plane_rms = p('max_plane_rms_mm', 3.0).value  # camera_only: 바닥 평면 잔차 한계
         self.timeout = p('timeout', 60.0).value                # 이 안에 못 끝나면 실패
@@ -292,16 +299,19 @@ class CheckCameraPose(Node):
         samples = [(T, m[1], m[2]) for _, T, m, _ in self.samples]
         x0 = self.camera_deg + self.mount_deg
         pans = [s[0] for s in self.samples]
-        use_mount = len(pans) >= 3 and max(pans) - min(pans) >= 30.0     # 실제로 돌았을 때만
-        single = not use_mount and self.camera_only     # pan 축 보정은 그대로, 카메라 보정만
+        rotated = len(pans) >= 3 and max(pans) - min(pans) >= 30.0     # 실제로 돌았을 때만
+        use_mount = rotated and self.fit != 'camera'
+        # pan 축 보정은 그대로, 카메라 보정만 (pan 을 못 돌렸거나 fit:=camera)
+        single = not use_mount and (self.camera_only or self.fit == 'camera')
         x, res = fit_corrections(samples, off, x0, False, keep_mount=single)
         if single:
-            log('pan 을 돌리지 않아 카메라 보정만 다시 맞춤 (pan 축 보정 '
-                f'{self.mount_deg} 는 그대로)')
+            why = 'fit:=camera' if self.fit == 'camera' else 'pan 을 돌리지 않아'
+            log(f'{why}: 카메라 보정만 다시 맞춤 (pan 축 보정 {self.mount_deg} 는 그대로)')
         if use_mount:
             xm, rm = fit_corrections(samples, off, x0, True)
             log(f'카메라 보정만으로 맞추면 남는 오차 {res:.2f}° / pan 축 보정까지 하면 {rm:.2f}°')
-            if res - rm >= 0.2:                 # pan 축 보정이 도움이 될 때만 (아니면 단순한 쪽)
+            # fit:=both 면 항상, auto 면 pan 축 보정이 도움이 될 때만 (아니면 단순한 쪽)
+            if self.fit == 'both' or res - rm >= 0.2:
                 x, res = xm, rm
         log(f'→ 새 보정값 (남는 오차 {res:.2f}°):')
         log(f'    camera_correction_deg: [{x[0]:.2f}, {x[1]:.2f}]')

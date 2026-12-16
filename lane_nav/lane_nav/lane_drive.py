@@ -28,7 +28,8 @@
       끝  : 팬 가운데로 (pan_center_time) → pan_node 종료(SIGINT: 가운데 + 포트 닫음) → [arm_acquire_service]
             → 그 뒤에 succeeded / failed 를 냄 (다음 단계가 팔을 쓸 수 있게)
       pan_fixed_publish: pan_node 가 없는 동안 camera_pan_joint = 0 을 /joint_states 로
-                         (bringup pan_fixed:=false 일 때 LucoPanFixed 대신)
+                         (bringup pan_fixed:=false 일 때 LucoPanFixed 대신. 보정 버튼 등으로
+                         다른 pan_node 가 떠 있으면 내지 않음)
     상태: waiting_start -> preparing -> starting -> ... -> stopping -> succeeded | failed: <이유>
 
   라이프사이클 (managed_nodes, 기본 /lane/controller_server, /lane/collision_monitor, lane_grid_node,
@@ -130,6 +131,7 @@ class LaneDrive(Node):
         self.js_pub = self.create_publisher(JointState, '/joint_states', 10) \
             if self.pan_fixed_publish else None
         self.pan_proc = None            # 실행 중인 pan_node (subprocess)
+        self.pan_other, self.pan_seen_t = False, -1e9   # 다른 프로그램이 켠 pan_node 가 있음
         self.arm_released = False
         self.step, self.step_t, self.step_fut = '', 0.0, None
         self.final = None               # CLEANUP 뒤에 낼 (상태, warn)
@@ -445,8 +447,18 @@ class LaneDrive(Node):
         self.go_idle(text, warn)
 
     def publish_fixed_pan(self):
-        """pan_node 가 없는 동안 camera_pan_joint = 0 (카메라 TF 가 끊기지 않게, LucoPanFixed 대신)."""
+        """pan_node 가 없는 동안 camera_pan_joint = 0 (카메라 TF 가 끊기지 않게, LucoPanFixed 대신).
+
+        다른 프로그램이 켠 pan_node (camera_calib_tf 의 보정 버튼 등) 가 떠 있어도 내지 않음 (1초마다 확인).
+        """
         if self.pan_proc is not None:
+            return
+        t = self.now()
+        if t - self.pan_seen_t > 1.0:
+            self.pan_seen_t = t
+            self.pan_other = self.pan_node_name in [
+                n for n, _ in self.get_node_names_and_namespaces()]
+        if self.pan_other:
             return
         m = JointState()
         m.header.stamp = self.get_clock().now().to_msg()

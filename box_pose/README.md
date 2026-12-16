@@ -26,6 +26,11 @@ ros2 launch box_pose box_pose.launch.py
 ```
 
 - 결과: `/box_pose_node/boxes` (JSON), `/box_pose_node/markers`, `/box_pose_node/debug/compressed`
+- 모니터(luco_monitor) 용: `/box_pose_node/state` (라이프사이클 상태 String, transient local. `active` 면 모니터가
+  큰 칸을 RViz `BOX` 로, 헤드 칸을 디버그 영상으로 바꿈), `/box_pose_node/cloud` (추정에 쓴 프레임의 컬러 점군,
+  PointCloud2 xyz+rgb, `base_link`, `cloud_stride` 픽셀 간격, 구독자가 있을 때만)
+- 디버그 영상: 검출(마스크 윤곽 + 사각형 + 이름 / 점수, 추정하는 상자 = 초록, 그 밖 = 주황) + 상자 와이어프레임.
+  active 이고 구독자가 있으면 `debug_period`(기본 0.5 초)마다 최신 영상으로도 냄 (추정 중엔 쉼, 0 이면 추정할 때만)
 - 한 번만 추정: `ros2 service call /box_pose_node/estimate std_srvs/srv/Trigger`
 - 설정(상자 치수, 카메라 오프셋 등): `config/box_pose.yaml`
 

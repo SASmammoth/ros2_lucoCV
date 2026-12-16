@@ -29,6 +29,8 @@
     n_frames: 5
     open_box_drop_inner: true
     publish_markers: true
+    debug_period: 0.5               # active + 구독자 있을 때 실시간 디버그 영상 주기 (초). 0 = 추정할 때만
+    cloud_stride: 4                 # ~/cloud 컬러 점군 픽셀 간격
     auto_period: 0.0                # >0 이면 이 주기(초)로 자동 추정 (RViz 확인용)
     autostart: true                 # 라이프사이클: true 면 바로 active, false 면 unconfigured 로 대기
     camera_calib: true              # lane_nav check_camera_pose 보정 파일 사용 (바뀌면 자동으로 다시 읽음)

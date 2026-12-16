@@ -2,7 +2,12 @@
 상자 자세 추정 ROS 2 노드 (box_pose_node).
 
 ~/estimate (std_srvs/Trigger) 를 호출하면 새 프레임 n_frames 장을 모아 추정하고
-결과를 응답 message 와 ~/boxes 에 JSON 으로 냄. ~/markers, ~/debug/compressed 는 RViz 용.
+결과를 응답 message 와 ~/boxes 에 JSON 으로 냄. RViz / 모니터(luco_monitor BOX 화면) 용:
+  ~/markers           상자 와이어프레임, 꼭짓점, 쓴 점, 이름 (MarkerArray)
+  ~/cloud             마지막 추정 프레임의 컬러 점군 (PointCloud2 xyz+rgb, base_frame, 구독자가 있을 때만)
+  ~/debug/compressed  헤드 영상 + 검출 박스(마스크 윤곽, 이름, 점수) + 상자 와이어프레임.
+                      active 이고 구독자가 있으면 debug_period 마다 최신 영상으로도 냄 (추정 중엔 쉼)
+  ~/state             라이프사이클 상태 (unconfigured / inactive / active, String, transient local)
 auto_period > 0 이면 그 주기로 스스로 추정 (디버그용).
 
 ~/get_pose (luco_interfaces/GetBoxPose) 는 태스크 플래너·팔 쪽에서 쓰는 조회 서비스.
@@ -28,7 +33,7 @@ from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.lifecycle import Node, State, TransitionCallbackReturn
 from rclpy.qos import DurabilityPolicy, qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
-from sensor_msgs.msg import CameraInfo, CompressedImage, Image
+from sensor_msgs.msg import CameraInfo, CompressedImage, Image, PointCloud2, PointField
 from std_msgs.msg import Header, String
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
@@ -96,6 +101,11 @@ class BoxPoseNode(Node):
         self.collecting = False
         self.active = False
         self.lc_state = 'unconfigured'      # 응답 메시지용 (unconfigured / inactive / active)
+        # 상태 알림 (모니터가 상자 단계 화면으로 바꿈). configure 와 상관없이 항상 있음
+        self.state_pub = self.create_publisher(
+            String, '~/state', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.set_lc('unconfigured')
+        self.latest = None                  # 가장 최근 (컬러, 깊이) — 실시간 디버그 영상용
         self.lock = threading.Lock()
         self.enough = threading.Event()
         self.run_lock = threading.Lock()    # ~/get_pose(refresh) 와 타이머가 동시에 추정하지 않게
@@ -109,6 +119,7 @@ class BoxPoseNode(Node):
 
         self.sensor_group = MutuallyExclusiveCallbackGroup()
         self.work_group = MutuallyExclusiveCallbackGroup()
+        self.debug_group = MutuallyExclusiveCallbackGroup()
         query_group = MutuallyExclusiveCallbackGroup()  # 추정 중에도 최근 결과는 바로 응답
         # 서비스는 상태와 상관없이 항상 있음 (부르는 쪽이 기다리다 멈추지 않게, 비활성이면 실패 응답)
         self.create_service(Trigger, '~/estimate', self.on_estimate,
@@ -158,6 +169,9 @@ class BoxPoseNode(Node):
             open_box_drop_inner=p('open_box_drop_inner', True))
         self.n_frames = p('n_frames', 5)
         self.publish_markers = p('publish_markers', True)
+        # 실시간 디버그 영상 주기 (초). 0 이면 추정할 때만. 구독자가 있을 때만 검출을 돌림
+        self.debug_period = p('debug_period', 0.5)
+        self.cloud_stride = max(1, int(p('cloud_stride', 4)))   # ~/cloud: 이 픽셀 간격으로
         self.auto_period = p('auto_period', 0.0)
         # 카메라 장착 보정: lane_nav check_camera_pose 가 저장한 파일 (camera_calib.py)
         self.use_calib = p('camera_calib', True)
@@ -193,10 +207,11 @@ class BoxPoseNode(Node):
             return TransitionCallbackReturn.FAILURE
         self.pubs = [self.create_publisher(String, '~/boxes', 1),
                      self.create_publisher(MarkerArray, '~/markers', 1),
-                     self.create_publisher(CompressedImage, '~/debug/compressed', 1)]
-        self.result_pub, self.marker_pub, self.debug_pub = self.pubs
+                     self.create_publisher(CompressedImage, '~/debug/compressed', 1),
+                     self.create_publisher(PointCloud2, '~/cloud', 1)]
+        self.result_pub, self.marker_pub, self.debug_pub, self.cloud_pub = self.pubs
         self.calib = self.make_calib()
-        self.lc_state = 'inactive'
+        self.set_lc('inactive')
         self.get_logger().info(f'configure: {[s.name for s in self.specs.values()]}, 모델 로드됨')
         return TransitionCallbackReturn.SUCCESS
 
@@ -204,7 +219,8 @@ class BoxPoseNode(Node):
         """inactive → active: 카메라·TF 구독 시작. 이전 결과는 버림."""
         self.last = None
         self.open_io()
-        self.active, self.lc_state = True, 'active'
+        self.active = True
+        self.set_lc('active')
         self.get_logger().info(
             f'활성: 구독 {self.color_topic} + depth, 서비스 ~/estimate, ~/get_pose'
             + (f', {self.auto_period}s 마다 자동 추정' if self.auto_period > 0 else ''))
@@ -215,14 +231,14 @@ class BoxPoseNode(Node):
         self.active = False
         self.enough.set()                   # 영상을 기다리던 추정 스레드를 깨움
         self.close_io()
-        self.lc_state = 'inactive'
+        self.set_lc('inactive')
         self.get_logger().info('비활성: 카메라·TF 구독 끊음')
         return TransitionCallbackReturn.SUCCESS
 
     def on_cleanup(self, state: State) -> TransitionCallbackReturn:
         """inactive → unconfigured: 모델과 발행자 해제."""
         self.release()
-        self.lc_state = 'unconfigured'
+        self.set_lc('unconfigured')
         return TransitionCallbackReturn.SUCCESS
 
     def on_shutdown(self, state: State) -> TransitionCallbackReturn:
@@ -230,8 +246,12 @@ class BoxPoseNode(Node):
         self.enough.set()
         self.close_io()
         self.release()
-        self.lc_state = 'finalized'
+        self.set_lc('finalized')
         return TransitionCallbackReturn.SUCCESS
+
+    def set_lc(self, state):
+        self.lc_state = state
+        self.state_pub.publish(String(data=state))
 
     def on_calib_applied(self, msg):
         a = parse_applied(msg.data)
@@ -276,6 +296,9 @@ class BoxPoseNode(Node):
         if self.auto_period > 0:
             self.io.append(self.create_timer(self.auto_period, self.run,
                                              callback_group=self.work_group))
+        if self.debug_period > 0:
+            self.io.append(self.create_timer(self.debug_period, self.live_debug,
+                                             callback_group=self.debug_group))
         self._subs = [message_filters.Subscriber(self, Image, t, qos_profile=self.qos,
                                                  callback_group=self.sensor_group)
                       for t in (self.color_topic, self.depth_topic)]
@@ -292,6 +315,7 @@ class BoxPoseNode(Node):
         for s in self._subs:
             self.destroy_subscription(s.sub)
         self.io, self._subs = [], []
+        self.latest = None
         if self.tf_listener is not None:
             self.tf_listener.executor.shutdown()
             self.tf_node.destroy_node()
@@ -314,6 +338,7 @@ class BoxPoseNode(Node):
 
     def on_images(self, color_msg, depth_msg):
         with self.lock:
+            self.latest = (color_msg, depth_msg)
             if not self.collecting:
                 return
             self.frames.append((color_msg, depth_msg))
@@ -407,6 +432,7 @@ class BoxPoseNode(Node):
         if not frames or self.k is None:
             return self.fail('영상 또는 camera_info 가 안 들어옴')
         results, errors = [], []
+        dets = []
         for color_msg, depth_msg in frames:
             try:
                 T = self.lookup(color_msg.header.stamp)
@@ -440,7 +466,8 @@ class BoxPoseNode(Node):
         self.result_pub.publish(String(data=text))
         if self.publish_markers:
             self.marker_pub.publish(self.markers(boxes, header.stamp))
-        self.publish_debug(boxes, frames[-1], T)
+        self.publish_debug(boxes, frames[-1], T, dets)
+        self.publish_cloud(frames[-1], T)
         summary = ', '.join(
             f'{b.spec.name} x={b.beta[0]:+.3f} y={b.beta[1]:+.3f} '
             f'th={np.rad2deg(b.beta[2]):+.1f} {"ok" if b.ok else "NG"}' for b in boxes)
@@ -479,16 +506,96 @@ class BoxPoseNode(Node):
             label.pose.position.z = float(c[:, 2].max() + 0.04)
         return array
 
-    def publish_debug(self, boxes, frame, T):
+    def draw_dets(self, img, dets):
+        """검출: 마스크 윤곽 + 바깥 사각형 + 이름 / 점수. 추정하는 상자 종류는 초록, 그 밖은 주황."""
+        for class_id, score, mask in dets:
+            color = (0, 200, 0) if class_id in self.specs else (0, 140, 255)
+            m = mask.astype(np.uint8)
+            contours, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            cv2.drawContours(img, contours, -1, color, 1)
+            x, y, w, h = cv2.boundingRect(m)
+            cv2.rectangle(img, (x, y), (x + w, y + h), color, 2)
+            name = getattr(self.detector, 'names', {}).get(class_id, str(class_id))
+            label = f'{name} {score:.2f}'
+            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+            y0 = max(th + 4, y)
+            cv2.rectangle(img, (x, y0 - th - 4), (x + tw + 4, y0), color, -1)
+            cv2.putText(img, label, (x + 2, y0 - 3), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
+                        (255, 255, 255), 1, cv2.LINE_AA)
+        return img
+
+    def debug_image(self, color_msg, boxes, T, dets):
+        img = self.draw_dets(color_to_bgr(color_msg), dets)
+        if T is not None and self.k is not None:
+            for box in boxes:
+                draw_wireframe(img, corners(box.beta, box.spec, self.fit_params.floor_z), T,
+                               self.k, (0, 255, 0) if box.ok else (0, 0, 255))
+        msg = CompressedImage(header=color_msg.header, format='jpeg')
+        msg.data = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+        return msg
+
+    def publish_debug(self, boxes, frame, T, dets=()):
         if self.debug_pub.get_subscription_count() == 0:
             return
-        img = color_to_bgr(frame[0])
-        for box in boxes:
-            draw_wireframe(img, corners(box.beta, box.spec, self.fit_params.floor_z), T, self.k,
-                           (0, 255, 0) if box.ok else (0, 0, 255))
-        msg = CompressedImage(header=frame[0].header, format='jpeg')
-        msg.data = cv2.imencode('.jpg', img)[1].tobytes()
-        self.debug_pub.publish(msg)
+        self.debug_pub.publish(self.debug_image(frame[0], boxes, T, dets))
+
+    def live_debug(self):
+        """active 이고 디버그 영상 구독자가 있으면 최신 영상에 검출 박스를 그려 냄 (추정 중엔 쉼)."""
+        if not self.active or not self.pubs or self.debug_pub.get_subscription_count() == 0:
+            return
+        if not self.run_lock.acquire(blocking=False):     # 추정 중 (그쪽이 디버그 영상을 냄)
+            return
+        try:
+            with self.lock:
+                latest, self.latest = self.latest, None
+            if latest is None or self.detector is None:
+                return
+            color_msg = latest[0]
+            img = color_to_bgr(color_msg)
+            dets = self.detector(img, self.conf)
+            boxes = self.last[1] if self.last is not None else []
+            T = None
+            if boxes:
+                try:
+                    T = self.lookup(color_msg.header.stamp)
+                except TransformException:
+                    pass
+            self.debug_pub.publish(self.debug_image(color_msg, boxes, T, dets))
+        finally:
+            self.run_lock.release()
+
+    def publish_cloud(self, frame, T):
+        """추정에 쓴 마지막 프레임의 컬러 점군 (base_frame, cloud_stride 픽셀 간격, max_range 안)."""
+        if self.cloud_pub.get_subscription_count() == 0 or self.k is None:
+            return
+        color_msg, depth_msg = frame
+        try:
+            depth = depth_to_array(depth_msg)
+        except ValueError:
+            return
+        img = color_to_bgr(color_msg)
+        st = self.cloud_stride
+        v, u = np.mgrid[0:depth.shape[0]:st, 0:depth.shape[1]:st]
+        z = depth[v, u].astype(np.float64) * self.cloud_params.depth_scale
+        ok = (z > 0) & (z <= self.cloud_params.max_range)
+        u, v, z = u[ok], v[ok], z[ok]
+        fx, fy, cx, cy = self.k
+        cam = np.stack([(u - cx) * z / fx, (v - cy) * z / fy, z], axis=1)
+        pts = cam @ T[:3, :3].T + T[:3, 3]
+        bgr = img[v, u].astype(np.uint32)
+        rgb = (bgr[:, 2] << 16) | (bgr[:, 1] << 8) | bgr[:, 0]
+        data = np.empty(len(pts), dtype=[('x', '<f4'), ('y', '<f4'), ('z', '<f4'),
+                                         ('rgb', '<u4')])
+        data['x'], data['y'], data['z'] = pts[:, 0], pts[:, 1], pts[:, 2]
+        data['rgb'] = rgb
+        msg = PointCloud2(header=Header(frame_id=self.base_frame, stamp=color_msg.header.stamp),
+                          height=1, width=len(data), is_bigendian=False, point_step=16,
+                          row_step=16 * len(data), is_dense=True)
+        msg.fields = [PointField(name=n, offset=4 * i, datatype=PointField.FLOAT32, count=1)
+                      for i, n in enumerate('xyz')]
+        msg.fields.append(PointField(name='rgb', offset=12, datatype=PointField.FLOAT32, count=1))
+        msg.data = data.tobytes()
+        self.cloud_pub.publish(msg)
 
 
 def main(args=None):
