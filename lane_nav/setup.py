@@ -28,6 +28,7 @@ setup(
             'check_camera_pose = lane_nav.check_camera_pose:main',
             'hsv_probe = lane_nav.hsv_probe:main',
             'lane_drive = lane_nav.lane_drive:main',
+            'camera_calib_tf = lane_nav.camera_calib_tf:main',
         ],
     },
 )

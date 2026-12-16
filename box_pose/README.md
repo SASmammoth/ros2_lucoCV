@@ -38,6 +38,8 @@ lane_grid_node 와 같은 카메라 자세로 상자를 계산함. 계산은 lan
   `check_camera_pose` 가 새로 저장하면 노드를 다시 켜지 않아도 다음 추정부터 적용됨 (로그 `카메라 장착 보정 다시 읽음`).
 - 파일이 없으면 `lane_nav.yaml` 의 `camera_correction_deg` / `mount_correction_deg` 값.
 - `mount_correction_deg` 는 lane_nav 의 `base_front` 기준이라 TF 로 `base_link` 로 돌려서 적용 (`calib_frame`).
+- lane_nav `camera_calib_tf` 가 보정을 TF 에 넣고 있으면(`/camera_calib/applied`) 자체 보정은 하지 않음
+  (TF 가 이미 보정됨). 이때 RViz 점군과 상자 마커가 같은 보정된 TF 를 씀. 위 설명은 TF 보정이 없을 때.
 
 | 파라미터 | 기본 | 뜻 |
 |---|---|---|

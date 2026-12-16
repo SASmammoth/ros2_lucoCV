@@ -10,6 +10,7 @@ pan 에 따라 롤이 바뀌면 pan 축(또는 몸체)이 기운 것 → 두 가
 기대값은 지금 lane_grid_node 가 쓰는 보정(lane_nav.yaml 위에 보정 파일)을 적용한 값이다.
 → 벗어나면 새 보정값을 보정 파일(calib.py, 기본 ~/.ros/lane_nav/camera_calib.yaml)에 자동 저장.
   lane_nav.launch.py 가 다음 실행부터 읽는다. 한 번 더 실행하면 저장한 값으로 확인 ("지금 설정으로 OK").
+  camera_calib_tf 가 떠 있으면 저장하자마자 TF(URDF)에 들어간다. 그때는 그 보정을 되돌린 자세로 잰다.
   저장 조건: pan 을 실제로 돌려 쟀고(두 보정을 가를 수 있음) 남는 오차 ≤ save_max_err. save:=false 면 출력만.
 URDF 를 실제 값으로 고치면 보정 파일을 지우고 yaml 값을 0 으로.
 
@@ -31,13 +32,14 @@ import rclpy
 from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, qos_profile_sensor_data, QoSProfile
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image
-from std_msgs.msg import Float64
+from std_msgs.msg import Float64, String
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from . import calib
+from .calib_urdf import APPLIED_TOPIC, parse_applied, undo_correction
 from .core import ground
 from .ros_util import corrected_camera, image_to_numpy, transform_to_matrix
 
@@ -134,6 +136,11 @@ class CheckCameraPose(Node):
         self.sweep = list(p('pan_sweep_deg', [-40.0, 0.0, 40.0]).value)   # camera_pan_joint (시계 +)
         self.settle = p('settle', 2.5).value
         pan_topic = p('pan_topic', '/lane/pan_target').value
+        # camera_calib_tf 가 보정을 TF 에 넣었으면 그 보정을 되돌린(보정 전 URDF) 자세로 잰다
+        self.applied = None
+        self.calib_wait = p('calib_wait', 3.0).value     # /camera_calib/applied 를 기다리는 시간 (s)
+        self.create_subscription(String, APPLIED_TOPIC, self.on_calib_applied,
+                                 QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.K = None
         self.tf_buf = Buffer()
         self.tf_listener = TransformListener(self.tf_buf, self)
@@ -174,7 +181,24 @@ class CheckCameraPose(Node):
         if math.isfinite(target):
             self.pan_pub.publish(Float64(data=math.radians(target)))   # 끊기면 pan_node 가 가운데로
 
+    def on_calib_applied(self, msg):
+        a = parse_applied(msg.data)
+        if a is None:
+            return
+        self.applied = a
+        if a['enabled']:                    # 기대값 = 지금 TF 에 들어간 보정
+            self.camera_deg = list(a['camera_correction_deg'])
+            self.mount_deg = list(a['mount_correction_deg'])
+            self.get_logger().info(f'TF 에 보정이 들어가 있음 (camera_calib_tf): camera '
+                                   f'{self.camera_deg}, mount {self.mount_deg} → 되돌려서 잰다',
+                                   once=True)
+
+    def tf_calibrated(self):
+        return bool(self.applied and self.applied['enabled'])
+
     def collecting(self):
+        if self.applied is None and time.monotonic() - self.t_start < self.calib_wait:
+            return False                    # TF 보정 여부를 아직 모름
         ready = self.checked_pan or len(self.sweep) <= 1
         return ready and self.step < len(self.sweep) and \
             time.monotonic() - self.step_t > self.settle
@@ -196,6 +220,9 @@ class CheckCameraPose(Node):
                 self.get_logger().warn(f'TF {self.base_frame} ← {self.optical_frame} 실패: {err}',
                                        throttle_duration_sec=2.0)
                 return
+            if self.tf_calibrated():        # 보정 전 URDF 자세로 (회전만, 위치 차이 수 mm)
+                self.T_raw = undo_correction(self.T_raw, self.applied['camera_correction_deg'],
+                                             self.applied['mount_correction_deg'])
         z = image_to_numpy(msg).astype(np.float32) * 0.001
         H, W = z.shape
         u0, u1, v0, v1 = self.roi
@@ -225,9 +252,11 @@ class CheckCameraPose(Node):
         off = self.camera_offset
         log = self.get_logger().info
         log('=== 카메라 장착 확인 (바닥 평면) ===')
+        where = ('TF 에 들어간 값 (camera_calib_tf)' if self.tf_calibrated() else
+                 f'보정 파일 {"있음" if os.path.isfile(self.calib_file) else "없음"}: '
+                 f'{self.calib_file}')
         log(f'기대값 = URDF + 지금 보정 camera_correction_deg {self.camera_deg}, '
-            f'mount_correction_deg {self.mount_deg} '
-            f'(보정 파일 {"있음" if os.path.isfile(self.calib_file) else "없음"}: {self.calib_file})')
+            f'mount_correction_deg {self.mount_deg} ({where})')
         worst = 0.0
         for pan, T_raw, (h, mp, mr), _ in self.samples:
             eh, ep, er = expected_pose(T_raw, off, self.camera_deg, self.mount_deg)
@@ -269,8 +298,8 @@ class CheckCameraPose(Node):
             pans_txt = '/'.join(f'{a:+.0f}' for a in pans)
             path = calib.save(self.calib_file, x[:2], x[2:],
                               f'(pan {pans_txt}°, 남는 오차 {res:.2f}°)')
-            log(f'저장함: {path}  -> lane_nav.launch.py 를 다시 켜면 적용. '
-                '한 번 더 실행하면 이 값으로 확인')
+            log(f'저장함: {path}  -> camera_calib_tf 가 떠 있으면 바로 TF 에 적용 '
+                '(아니면 lane_nav.launch.py 를 다시 켜면). 한 번 더 실행하면 이 값으로 확인')
         raise SystemExit
 
 

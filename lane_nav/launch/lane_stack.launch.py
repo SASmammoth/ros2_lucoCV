@@ -38,10 +38,13 @@ def generate_launch_description():
         DeclareLaunchArgument('wrist', default_value='true', description='손목 카메라도 (팀원 설정)'),
         DeclareLaunchArgument('cameras', default_value='true',
                               description='false: 카메라 없이 (노트북 시험)'),
+        DeclareLaunchArgument('calib_tf', default_value='true',
+                              description='카메라 장착 보정을 TF 에 넣음 (camera_calib_tf)'),
         GroupAction(scoped=True, actions=[IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(launch_dir, 'lane_nav.launch.py')),
             launch_arguments={'pan': 'none', 'wrist': LaunchConfiguration('wrist'),
                               'autostart': 'false',
+                              'calib_tf': LaunchConfiguration('calib_tf'),
                               'cameras': LaunchConfiguration('cameras'),
                               'params': os.path.join(config_dir, 'lane_nav.yaml')}.items())]),
         GroupAction(scoped=True, actions=[IncludeLaunchDescription(

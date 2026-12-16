@@ -13,6 +13,8 @@ pan: control = pan_node (모터를 /lane/pan_target 으로 돌림, 각도 발행
 
 카메라 장착 보정: check_camera_pose 가 저장한 보정 파일(기본 ~/.ros/lane_nav/camera_calib.yaml)이 있으면
 lane_nav.yaml 다음에 읽어 camera_correction_deg / mount_correction_deg 를 덮어쓴다. calib:=<경로> 로 바꿈.
+calib_tf:=true(기본)면 camera_calib_tf 가 같은 보정을 TF(robot_state_publisher URDF)에 넣는다
+→ RViz · 모든 노드가 보정된 TF 를 보고, lane_grid_node 는 자체 보정을 끈다. 파일이 바뀌면 바로 반영.
 
 bag 재생 (노트북): ros2 bag play <bag> --clock ... 과 함께
     ros2 launch lane_nav lane_nav.launch.py cameras:=false pan:=none path:=false use_sim_time:=true
@@ -136,6 +138,8 @@ def generate_launch_description():
                               default_value=os.path.join(share, 'config', 'lane_nav.yaml')),
         DeclareLaunchArgument('calib', default_value=calib_file.default_path(),
                               description='카메라 장착 보정 파일 (check_camera_pose 가 저장, 없으면 yaml 값)'),
+        DeclareLaunchArgument('calib_tf', default_value='true',
+                              description='true: camera_calib_tf 가 보정을 TF 에 넣음 (robot_state_publisher 필요)'),
         DeclareLaunchArgument('use_sim_time', default_value='false',
                               description='true: bag 재생 시간(/clock) 사용 (ros2 bag play --clock)'),
         DeclareLaunchArgument('use_depth', default_value='',
@@ -153,6 +157,10 @@ def generate_launch_description():
              condition=pan_is('control')),
         Node(package='luco_vision', executable='pan_state_node', output='screen',
              condition=pan_is('state')),
+        Node(package='lane_nav', executable='camera_calib_tf', output='screen',
+             parameters=[{'calib_file': LaunchConfiguration('calib'),
+                          'params_file': LaunchConfiguration('params')}],
+             condition=IfCondition(LaunchConfiguration('calib_tf'))),
         OpaqueFunction(function=grid_node),
         OpaqueFunction(function=path_node),
     ])

@@ -26,7 +26,7 @@ from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.lifecycle import Node, State, TransitionCallbackReturn
-from rclpy.qos import qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
+from rclpy.qos import DurabilityPolicy, qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 from std_msgs.msg import Header, String
@@ -35,7 +35,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
 from .box_fit import BoxSpec, corners, FitParams
-from .camera_calib import CameraCalib, no_correction
+from .camera_calib import APPLIED_TOPIC, CameraCalib, no_correction, parse_applied
 from .cloud import draw_wireframe, EDGES
 from .detector import Detector
 from .estimator import CloudParams, estimate_frame, merge_frames, select_boxes
@@ -85,6 +85,12 @@ class BoxPoseNode(Node):
         self.detector = None
         self.calib = None
         self.R_base_mount = None
+        # lane_nav camera_calib_tf 가 보정을 TF 에 넣었으면 자체 보정은 안 함 (이중 보정 방지)
+        self.tf_calib = False
+        if APPLIED_TOPIC:
+            self.create_subscription(
+                String, APPLIED_TOPIC, self.on_calib_applied,
+                QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.k = None
         self.frames = []
         self.collecting = False
@@ -227,6 +233,16 @@ class BoxPoseNode(Node):
         self.lc_state = 'finalized'
         return TransitionCallbackReturn.SUCCESS
 
+    def on_calib_applied(self, msg):
+        a = parse_applied(msg.data)
+        tf_calib = bool(a and a['enabled'])
+        if tf_calib != self.tf_calib:
+            self.get_logger().info(
+                f'카메라 장착 보정이 TF 에 들어감 ({a["camera_correction_deg"]}, '
+                f'{a["mount_correction_deg"]}) → 자체 보정 안 함' if tf_calib else
+                '카메라 장착 보정: TF 에 없음 → 보정 파일로 자체 보정')
+        self.tf_calib = tf_calib
+
     def make_calib(self):
         """카메라 장착 보정 (없거나 끄면 None → URDF + camera_offset 만)."""
         if not self.use_calib:
@@ -366,7 +382,7 @@ class BoxPoseNode(Node):
             self.base_frame, self.optical_frame, Time.from_msg(stamp),
             timeout=Duration(seconds=0.2))
         T = tf_to_matrix(tf)
-        if self.calib is None:
+        if self.calib is None or self.tf_calib:
             return no_correction(T, self.camera_offset)
         if self.R_base_mount is None:       # 고정 관계 (base_link ← base_front 는 yaw 180°)
             mount = self.tf_buffer.lookup_transform(

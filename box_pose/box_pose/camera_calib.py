@@ -9,6 +9,9 @@ check_camera_pose 가 잰 값은 ~/.ros/lane_nav/camera_calib.yaml 에 저장되
                                         box_pose 의 base_frame(base_link) 로 돌려서 적용
 
 파일이 바뀌면(check_camera_pose 가 새로 저장) 다음 추정 때 다시 읽음 → 노드를 다시 켤 필요 없음.
+
+lane_nav camera_calib_tf 가 보정을 TF 에 넣고 있으면(/camera_calib/applied enabled) node.py 가
+여기 보정을 쓰지 않는다 (TF 가 이미 보정됨, 이중 보정 방지).
 """
 import os
 
@@ -16,9 +19,14 @@ import numpy as np
 
 try:
     from lane_nav import calib as lane_calib
+    from lane_nav.calib_urdf import APPLIED_TOPIC, parse_applied
     from lane_nav.ros_util import lens_transform, mount_rotation
 except ImportError:         # lane_nav 가 없으면 보정 없이 (URDF + camera_offset 만)
     lane_calib = None
+    APPLIED_TOPIC = ''
+
+    def parse_applied(text):
+        return None
 
 
 def apply_correction(T_base_optical, offset, camera_deg, mount_deg, R_base_mount):

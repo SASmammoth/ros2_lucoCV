@@ -56,11 +56,34 @@ ros2 launch lane_nav lane_nav.launch.py
 rviz2
 ```
 
+### 카메라 장착 보정 (TF)
+
+`camera_calib_tf` 가 보정 파일의 값을 robot_state_publisher 의 URDF 카메라 관절에 넣는다
+(`camera_pan_joint` ← `mount_correction_deg`, `head_camera_joint` ← `camera_correction_deg`).
+그래서 RViz 의 로봇 모델 · 점군, `lane_grid_node`, `box_pose` 등 모든 노드가 같은 보정된 TF 를 본다.
+`lane_nav.launch.py` / `lane_stack.launch.py` 가 같이 띄운다 (`calib_tf:=false` 로 끔).
+
+- 보정 파일이 바뀌면(`check_camera_pose` 저장) 1초 안에 TF 에 반영. 다시 켤 필요 없음.
+- 지금 TF 에 들어간 값: `/camera_calib/applied` (String JSON, transient local).
+  `lane_grid_node`, `box_pose` 는 이 값이 켜져 있으면 자체 보정을 하지 않고(이중 보정 방지),
+  `check_camera_pose` 는 이 보정을 되돌린 자세(보정 전 URDF)로 잰다.
+- 노드를 끄면(Ctrl-C) 원래 URDF 로 되돌리고, 다른 노드는 자체 보정(launch 때 읽은 값)으로 돌아간다.
+- 회전은 `ros_util.corrected_camera` 와 같고, 위치는 관절 원점 기준으로 돌아서 수 mm 다르다.
+- controller_manager 는 URDF 를 다시 받아도 무시한다 (로그 `Ignoring attempt to reload`).
+
+```bash
+ros2 topic echo /camera_calib/applied
+ros2 param set /camera_calib_tf enable false                        # 보정 끔 (원래 URDF)
+ros2 param set /camera_calib_tf enable true
+ros2 param set /camera_calib_tf mount_correction_deg "[-0.35, -3.10]"   # 손으로 (파일엔 저장 안 함)
+```
+
 ### 3. 확인 순서 (명세 11.4)
 
 1. **카메라 장착 확인** (로봇을 평평한 바닥에, 화면 아래쪽이 바닥만 보이게):
    `ros2 run lane_nav check_camera_pose` → 측정 높이·피치·롤과 URDF 값 차이. 높이 ±10 mm, 피치·롤 ±0.5° 안이면 OK.
-   벗어나면 URDF(`luco_description`) 카메라 값을 고쳐야 벽이 맞는다 (피치 0.5° = 1 m 앞에서 약 3 cm).
+   벗어나면 보정값을 계산해 `~/.ros/lane_nav/camera_calib.yaml` 에 저장한다 (피치 0.5° = 1 m 앞에서 약 3 cm).
+   `camera_calib_tf` 가 떠 있으면 저장하자마자 TF 에 들어간다 (아래 "카메라 장착 보정 (TF)").
 2. **색 임계값** (노트북): `ros2 run lane_nav hsv_probe` → 테이프 / 바닥 / 바닥 반사를 클릭해 HSV 확인,
    슬라이더로 마스크를 맞추고 `p` 로 출력한 값을 `config/lane_nav.yaml` 에.
 3. **정지 상태 정확도**: rviz 의 차선과 줄자 실측 비교 → 1 m 에서 ≤ 2 cm.

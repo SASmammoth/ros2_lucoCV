@@ -39,6 +39,7 @@ from std_msgs.msg import Header, String
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 
+from .calib_urdf import APPLIED_TOPIC, parse_applied
 from .core import detect, finish, ground
 from .core.lane_grid import GridParams, LaneGrid
 from .ros_util import (corrected_camera, image_to_numpy, planar_pose, transform_to_matrix,
@@ -161,11 +162,24 @@ class LaneGridNode(Node):
             if self.obst_enable else None
         self.create_service(Trigger, '~/reset', self.on_reset)
         self.create_service(Trigger, '~/start_walls', self.on_start_walls)
+        # camera_calib_tf 가 보정을 TF 에 넣었으면 자체 보정은 0 (이중 보정 방지)
+        self.tf_calib = False
+        self.create_subscription(String, APPLIED_TOPIC, self.on_calib_applied, latched)
         if p('autostart', True).value:
             self.trigger_configure()
             self.trigger_activate()
         else:
             self.get_logger().info('비활성으로 대기 (lane_drive 가 출발할 때 활성)')
+
+    def on_calib_applied(self, msg):
+        a = parse_applied(msg.data)
+        tf_calib = bool(a and a['enabled'])
+        if tf_calib != self.tf_calib:
+            self.get_logger().info(
+                f'카메라 보정: TF 에 들어감 {a["camera_correction_deg"]} / '
+                f'{a["mount_correction_deg"]} → 자체 보정 안 함' if tf_calib else
+                f'카메라 보정: 자체 보정 {self.camera_correction} / {self.mount_correction}')
+        self.tf_calib = tf_calib
 
     # ---------------- 라이프사이클 ----------------
     def on_configure(self, state: State) -> TransitionCallbackReturn:
@@ -342,8 +356,10 @@ class LaneGridNode(Node):
             return
         self.last_proc = time.monotonic()
         self.img_age = (self.get_clock().now() - stamp).nanoseconds * 1e-9
+        cam, mount = ((0.0, 0.0), (0.0, 0.0)) if self.tf_calib else \
+            (self.camera_correction, self.mount_correction)
         T_bc = corrected_camera(np.linalg.inv(T_ob) @ T_oc, self.camera_offset,   # base ← 컬러 렌즈
-                                self.camera_correction, self.mount_correction)
+                                cam, mount)
         R_bc, t_bc = T_bc[:3, :3], T_bc[:3, 3]
         pose = planar_pose(T_ob)
 
