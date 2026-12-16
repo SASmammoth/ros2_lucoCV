@@ -167,6 +167,7 @@ bringup 이 `lane_stack.launch.py` (카메라 + 격자 + 경로 + 제어기 + `l
 |---|---|---|
 | `with_lane` | true | 차선 주행을 대기 상태로. 헤드(깊이 포함) + 손목 카메라도 이쪽이 띄움 (`with_cameras` 대신) |
 | `lane_pan` | none | `none`: 팬 0° 고정 (팔과 같이 씀) / `node`: 차선 주행 때만 `pan_node` |
+| `lane_calib_tf` | true | 카메라 장착 보정을 TF 에 넣음 (`camera_calib_tf`). 패치 `docs/patches/lane_calib_tf.patch` (`with_box.patch` 뒤) |
 | `lane_arm_release_service`, `lane_arm_acquire_service` | 비움 | `lane_pan:=node` 에서 팔 U2D2 를 풀고 다시 잡는 서비스 (팀 팔 드라이버에 생기면) |
 
 `lane_pan:=node` 의 순서 (`lane_drive`): 출발 → [팔 해제] → `pan_node` 실행 → 주행 → 끝 / 취소 → 팬 가운데 →
