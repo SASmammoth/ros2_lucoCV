@@ -15,10 +15,14 @@ openvino 는 venv 에 설치: `python3 -m venv --system-site-packages ~/venvs/vi
 
 ## 실행
 
+로봇에서는 팀 `luco_bringup` 이 `box_pose_node` 를 **unconfigured** 로 띄움 (아래 bringup 통합).
+태스크 플래너나 `ros2 lifecycle set` 으로 configure → activate 하면 추정 시작.
+
+`box_pose.launch.py` 는 단독 시험용 (카메라 + 팬 + robot_state_publisher + 노드, 바로 active):
+
 ```bash
 source ~/luco_ws/install/setup.bash
-ros2 launch box_pose box_pose.launch.py              # 바로 active
-ros2 launch box_pose box_pose.launch.py autostart:=false   # inactive 로 대기 (아래 라이프사이클)
+ros2 launch box_pose box_pose.launch.py
 ```
 
 - 결과: `/box_pose_node/boxes` (JSON), `/box_pose_node/markers`, `/box_pose_node/debug/compressed`
@@ -42,19 +46,42 @@ ros2 launch box_pose box_pose.launch.py autostart:=false   # inactive 로 대기
 | `deactivate` | 구독 끊음. 진행 중인 추정은 실패로 끝남 |
 | `cleanup` | 모델·발행자 해제 (파라미터를 바꾼 뒤 다시 `configure` 하면 반영) |
 
-- `autostart:=true`(기본): 뜨자마자 configure → activate (지금까지와 같음).
-- `autostart:=false`: configure 까지만 하고 inactive 로 대기. 모델이 미리 올라가 있어 activate 는 바로 됨.
+- 파라미터 `autostart`: `false` 면 unconfigured 로 대기 (bringup), `true`(단독 launch 기본)면
+  뜨자마자 configure → activate.
 - 서비스(`~/get_pose`, `~/estimate`)는 상태와 상관없이 항상 있어서 부르는 쪽이 멈추지 않음.
+- configure 는 모델 로드로 몇 초 걸림. 상자 단계 직전에 바로 쓰려면 미리 configure 해 두고
+  단계 시작에 activate, 끝에 deactivate.
 
 ```bash
-ros2 launch box_pose box_pose.launch.py autostart:=false
-ros2 lifecycle get /box_pose_node              # inactive
-ros2 lifecycle set /box_pose_node activate     # 상자 단계 시작
-ros2 lifecycle set /box_pose_node deactivate   # 상자 단계 끝
+ros2 lifecycle get /box_pose_node              # unconfigured (bringup 직후)
+ros2 lifecycle set /box_pose_node configure    # 모델 로드 → inactive
+ros2 lifecycle set /box_pose_node activate     # 상자 단계 시작 → active
+ros2 lifecycle set /box_pose_node deactivate   # 상자 단계 끝 → inactive
 ```
 
 태스크 플래너(Python)에서는 `lifecycle_msgs/srv/ChangeState` 를 `/box_pose_node/change_state` 로
-호출 (`transition.id`: `Transition.TRANSITION_ACTIVATE` = 3, `TRANSITION_DEACTIVATE` = 4).
+호출 (`transition.id`: `TRANSITION_CONFIGURE` = 1, `TRANSITION_ACTIVATE` = 3,
+`TRANSITION_DEACTIVATE` = 4).
+
+### 팀 bringup 통합
+
+팀 `luco_bringup` 에 `with_box` 를 넣는 패치: `ros2_lucoCV/docs/patches/with_box.patch`
+(`pan_fixed.patch`, `with_lane.patch` 적용 뒤). bringup 이 `box_pose_node` 를 unconfigured 로 띄움.
+
+| bringup 인자 | 기본 | 뜻 |
+|---|---|---|
+| `with_box` | true | `box_pose_node` 를 unconfigured 로 실행 |
+| `box_auto_period` | 3.0 | active 일 때 자동 추정 주기 (초). 0 이면 `get_pose` 의 `refresh` 로만 |
+
+- 카메라는 `with_lane` 이 띄우는 헤드 D435 (`/head/camera/...`, 정렬 깊이 포함)를 구독.
+  `with_lane:=false` 면 헤드 깊이가 없어 추정 안 됨.
+- TF(`base_link` ← `head_camera_optical_frame`)는 bringup 의 robot_state_publisher 가 줌.
+- `~/venvs/vision/bin/python` 이 있으면 그 python 으로 실행 (openvino).
+
+```bash
+ros2 launch luco_bringup luco.launch.py                    # box_pose_node 는 unconfigured
+ros2 launch luco_bringup luco.launch.py with_box:=false    # 안 띄움
+```
 
 ## 서비스 `~/get_pose` (태스크 플래너·팔 용)
 

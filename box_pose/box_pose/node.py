@@ -9,7 +9,7 @@ auto_period > 0 이면 그 주기로 스스로 추정 (디버그용).
 가장 최근 추정 결과(refresh=true 면 지금 새로 추정한 결과)를 x, y, th 등 필드로 돌려줌.
 
 라이프사이클 노드: active 일 때만 카메라를 구독하고 추정함 (BoxPoseNode 독스트링).
-autostart=true(기본)면 뜨자마자 active, false 면 inactive 로 대기.
+autostart=true(기본)면 뜨자마자 active, false 면 unconfigured 로 대기 (bringup 이 이렇게 띄움).
 """
 import json
 import os
@@ -111,8 +111,7 @@ class BoxPoseNode(Node):
             if self.trigger_configure() == TransitionCallbackReturn.SUCCESS:
                 self.trigger_activate()
         else:
-            if self.trigger_configure() == TransitionCallbackReturn.SUCCESS:
-                self.get_logger().info('비활성으로 대기 (activate 하면 추정 시작)')
+            self.get_logger().info('unconfigured 로 대기 (configure → activate 하면 추정 시작)')
 
     def read_params(self):
         """파라미터를 읽음. 처음 부르면 기본값으로 선언 (cleanup → configure 로 다시 읽을 수 있음)."""
@@ -261,6 +260,10 @@ class BoxPoseNode(Node):
         self.pubs = []
         self.last = None
 
+    def inactive_message(self):
+        need = 'configure → activate' if self.lc_state == 'unconfigured' else 'activate'
+        return f'비활성 ({self.lc_state}): {need} 한 뒤 호출'
+
     def on_info(self, msg):
         self.k = (msg.k[0], msg.k[4], msg.k[2], msg.k[5])
 
@@ -282,7 +285,7 @@ class BoxPoseNode(Node):
         response.header.frame_id = self.base_frame
         if not self.active:
             response.success = False
-            response.message = f'비활성 ({self.lc_state}): activate 한 뒤 호출'
+            response.message = self.inactive_message()
             return response
         if request.refresh:
             before = self.last
@@ -340,7 +343,7 @@ class BoxPoseNode(Node):
         """한 번 추정. (성공 여부, JSON 또는 실패 이유). 결과가 나오면 self.last 갱신."""
         with self.run_lock:
             if not self.active or self.detector is None:
-                return False, f'비활성 ({self.lc_state}): activate 한 뒤 호출'
+                return False, self.inactive_message()
             return self._run()
 
     def _run(self):

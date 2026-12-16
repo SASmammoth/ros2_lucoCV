@@ -30,7 +30,7 @@
     open_box_drop_inner: true
     publish_markers: true
     auto_period: 0.0                # >0 이면 이 주기(초)로 자동 추정 (RViz 확인용)
-    autostart: true                 # 라이프사이클: true 면 바로 active, false 면 inactive 로 대기
+    autostart: true                 # 라이프사이클: true 면 바로 active, false 면 unconfigured 로 대기
     # 상자 바깥 치수 [L, W, H] (m). 0 이면 그 상자는 추정하지 않음
     box0_name: "00_supply_box"
     box0_size: [0.095, 0.095, 0.095]
