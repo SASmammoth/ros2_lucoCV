@@ -92,7 +92,19 @@ def grid_node(context):
         f.close()
         params.append(f.name)
     return [Node(package='lane_nav', executable='lane_grid_node', output='screen',
-                 parameters=params)]
+                 parameters=params + [autostart_param(context)])]
+
+
+def autostart_param(context):
+    return {'autostart': LaunchConfiguration('autostart').perform(context) == 'true'}
+
+
+def path_node(context):
+    if LaunchConfiguration('path').perform(context) != 'true':
+        return []
+    return [Node(package='lane_nav', executable='lane_path_node', output='screen',
+                 parameters=[LaunchConfiguration('params').perform(context),
+                             autostart_param(context)])]
 
 
 def pan_is(mode):
@@ -130,6 +142,9 @@ def generate_launch_description():
                               description='true / false 로 lane_grid_node 의 use_depth 를 덮어씀 '
                                           '(비우면 yaml). false = 깊이 없이 바닥 평면으로 투영'),
         DeclareLaunchArgument('grid', default_value='true', description='lane_grid_node'),
+        DeclareLaunchArgument('autostart', default_value='true',
+                              description='true: 격자 / 경로 노드가 바로 활성. false: 비활성으로 대기 '
+                                          '(lane_drive 가 켜고 끔, lane_stack.launch.py)'),
         DeclareLaunchArgument('path', default_value='true', description='lane_path_node'),
         SetParameter(name='use_sim_time', value=LaunchConfiguration('use_sim_time')),  # 아래 모든 노드
         OpaqueFunction(function=cameras),
@@ -139,7 +154,5 @@ def generate_launch_description():
         Node(package='luco_vision', executable='pan_state_node', output='screen',
              condition=pan_is('state')),
         OpaqueFunction(function=grid_node),
-        Node(package='lane_nav', executable='lane_path_node', output='screen',
-             parameters=[LaunchConfiguration('params')],
-             condition=IfCondition(LaunchConfiguration('path'))),
+        OpaqueFunction(function=path_node),
     ])

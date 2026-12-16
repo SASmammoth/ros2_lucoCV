@@ -13,6 +13,10 @@
 서비스
   ~/reset        (std_srvs/Trigger) 격자 비우기
   ~/start_walls  (std_srvs/Trigger) 지금 자세에서 출발 가상 벽(ㄷ자, 명세 7.4) 그리기
+
+라이프사이클 노드: 활성(active)일 때만 영상 / TF 를 구독하고 처리한다 (비활성이면 CPU 거의 0).
+  autostart (기본 true) : 켜자마자 configure + activate (혼자 띄우거나 bag 재생할 때).
+  lane_stack.launch.py 는 false 로 띄우고 lane_drive 가 출발할 때 활성, 끝나면 비활성으로 바꾼다.
 """
 from collections import deque
 import math
@@ -25,7 +29,7 @@ from nav_msgs.msg import OccupancyGrid, Path
 import numpy as np
 import rclpy
 from rclpy.duration import Duration
-from rclpy.node import Node
+from rclpy.lifecycle import Node, State, TransitionCallbackReturn
 from rclpy.qos import DurabilityPolicy, qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
@@ -139,21 +143,12 @@ class LaneGridNode(Node):
         self.ms = []
 
         self.tf_buf = Buffer(cache_time=Duration(seconds=10.0))
-        self.tf_listener = TransformListener(self.tf_buf, self)
-
+        self.tf_listener = None
         # realsense 는 reliable 로 발행. best effort 로 받으면 큰 영상이 DDS 에서 잘 안 넘어옴 (box_pose 와 같게)
-        qos = (QoSProfile(depth=2, reliability=ReliabilityPolicy.RELIABLE)
-               if p('qos_reliable', True).value else qos_profile_sensor_data)
-        self.create_subscription(CameraInfo, self.info_topic, self.on_info, qos)
-        self.create_subscription(Path, '/lane/path', self.on_path, 1)
-        subs = [message_filters.Subscriber(self, Image, self.color_topic, qos_profile=qos)]
-        if self.use_depth:
-            subs.append(message_filters.Subscriber(self, Image, self.depth_topic, qos_profile=qos))
-            self.sync = message_filters.ApproximateTimeSynchronizer(subs, 10, self.sync_slop)
-            self.sync.registerCallback(self.on_frame)
-        else:
-            subs[0].registerCallback(lambda c: self.on_frame(c, None))
-        self._subs = subs
+        self.qos = (QoSProfile(depth=2, reliability=ReliabilityPolicy.RELIABLE)
+                    if p('qos_reliable', True).value else qos_profile_sensor_data)
+        self.io = []                        # 활성일 때만 있는 구독 / 타이머 (open_io / close_io)
+        self._subs = []
 
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.grid_pub = self.create_publisher(OccupancyGrid, '/lane_grid', latched)
@@ -165,11 +160,71 @@ class LaneGridNode(Node):
             if self.obst_enable else None
         self.create_service(Trigger, '~/reset', self.on_reset)
         self.create_service(Trigger, '~/start_walls', self.on_start_walls)
-        self.create_timer(1.0, self.on_watchdog)
-        self.create_timer(0.02, self.process_pending)
+        if p('autostart', True).value:
+            self.trigger_configure()
+            self.trigger_activate()
+        else:
+            self.get_logger().info('비활성으로 대기 (lane_drive 가 출발할 때 활성)')
+
+    # ---------------- 라이프사이클 ----------------
+    def on_configure(self, state: State) -> TransitionCallbackReturn:
+        return TransitionCallbackReturn.SUCCESS
+
+    def on_activate(self, state: State) -> TransitionCallbackReturn:
+        self.open_io()
         self.get_logger().info(
-            f'구독: {self.color_topic}' + (f' + {self.depth_topic}' if self.use_depth else '')
+            f'활성: 구독 {self.color_topic}' + (f' + {self.depth_topic}' if self.use_depth else '')
             + f', TF {self.odom_frame} ← {self.base_frame} / {self.optical_frame}')
+        return TransitionCallbackReturn.SUCCESS
+
+    def on_deactivate(self, state: State) -> TransitionCallbackReturn:
+        self.close_io()
+        self.get_logger().info('비활성: 영상 / TF 구독 끊음')
+        return TransitionCallbackReturn.SUCCESS
+
+    def on_cleanup(self, state: State) -> TransitionCallbackReturn:
+        self.close_io()
+        self.reset_grid()
+        return TransitionCallbackReturn.SUCCESS
+
+    def on_shutdown(self, state: State) -> TransitionCallbackReturn:
+        self.close_io()
+        return TransitionCallbackReturn.SUCCESS
+
+    def open_io(self):
+        if self.io:
+            return
+        self.tf_buf.clear()
+        self.tf_listener = TransformListener(self.tf_buf, self)
+        self.pending.clear()
+        self.last_frame_t = None
+        self.io = [self.create_subscription(CameraInfo, self.info_topic, self.on_info, self.qos),
+                   self.create_subscription(Path, '/lane/path', self.on_path, 1),
+                   self.create_timer(1.0, self.on_watchdog),
+                   self.create_timer(0.02, self.process_pending)]
+        subs = [message_filters.Subscriber(self, Image, self.color_topic, qos_profile=self.qos)]
+        if self.use_depth:
+            subs.append(message_filters.Subscriber(self, Image, self.depth_topic,
+                                                   qos_profile=self.qos))
+            self.sync = message_filters.ApproximateTimeSynchronizer(subs, 10, self.sync_slop)
+            self.sync.registerCallback(self.on_frame)
+        else:
+            subs[0].registerCallback(lambda c: self.on_frame(c, None))
+        self._subs = subs
+
+    def close_io(self):
+        for x in self.io:
+            if hasattr(x, 'cancel'):            # 타이머
+                self.destroy_timer(x)
+            else:
+                self.destroy_subscription(x)
+        for s in self._subs:
+            self.destroy_subscription(s.sub)
+        self.io, self._subs = [], []
+        if self.tf_listener is not None:
+            self.tf_listener.unregister()
+            self.tf_listener = None
+        self.pending.clear()
 
     # ---------------- 콜백 ----------------
     def on_info(self, msg):
@@ -183,10 +238,13 @@ class LaneGridNode(Node):
             self.path_yaw = math.atan2(b.y - a.y, b.x - a.x)
             self.path_t = time.monotonic()
 
-    def on_reset(self, req, res):
+    def reset_grid(self):
         self.grid = LaneGrid(self.gp)
         self.fd.reset()
         self.last_pose = None
+
+    def on_reset(self, req, res):
+        self.reset_grid()
         res.success, res.message = True, '격자 비움'
         return res
 

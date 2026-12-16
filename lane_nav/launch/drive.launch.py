@@ -10,12 +10,15 @@
 띄우는 것 (/lane 네임스페이스: 팀 Nav2 의 controller_server / collision_monitor 와 겹치지 않게)
   /lane/controller_server   RPP (config/lane_drive.yaml 의 LaneFollow) + 지역 지도 (라이다 + 헤드 깊이)
   /lane/collision_monitor   마지막 안전장치. 제어기 cmd_vel_raw -> cmd_vel_safe -> cmd_out
-  /lane/lifecycle_manager   위 두 노드 자동 활성화
   /lane_drive               /lane/path -> /lane/follow_path, /lane_drive/start·status·cancel
+                            + 라이프사이클 관리: 위 두 노드와 lane_grid_node / lane_path_node 를 켜지면 비활성,
+                              출발할 때 활성, 끝나면 비활성 (nav2 lifecycle_manager 는 안 씀)
+  manage_lane_nodes:=false : lane_grid_node / lane_path_node 는 건드리지 않음 (제어기 / 충돌 감시만)
 
 cmd_out 기본 /drive_guard/cmd_vel (base_footprint 기준이라 front_drive 안 거침).
-use_lidar:=false : bringup 을 with_nav:=false 로 켜서 라이다 점군(/fastlio2/body_cloud_nav)이 없을 때.
-  (안 끄면 collision_monitor 가 라이다 자료가 없다고 멈출 수 있음)
+use_lidar (기본 false) : 라이다 점군(/fastlio2/body_cloud_nav)을 충돌 감시 / 지역 지도에 쓸지.
+  2026-12-16: FAST-LIO 가 밀려 점군이 1 초 넘게 늦으면 collision_monitor 가 'invalid source' 로 계속 멈춤
+  (188 초에 84 번, 제어기 105) -> 기본은 헤드 깊이(/lane/obstacles)만. 켜려면 use_lidar:=true
 bag 재생으로 시험할 때는 cmd_out:=/lane/cmd_test 처럼 바퀴와 상관없는 토픽으로.
 """
 import os
@@ -34,11 +37,16 @@ def nodes(context):
     use_cm = lc('use_collision_monitor') == 'true'
     use_lidar = lc('use_lidar') == 'true'
     # 노드 이름을 적은 덮어쓰기 파일 (dict 로 넘기면 /** 로 저장돼 yaml 의 노드 이름 값에 밀림)
-    managed = ['controller_server'] + (['collision_monitor'] if use_cm else [])
-    over = (f'/lane/lifecycle_manager:\n  ros__parameters:\n    node_names: {managed}\n'
-            f'/lane/collision_monitor:\n  ros__parameters:\n'
+    managed = ['lane/controller_server'] + (['lane/collision_monitor'] if use_cm else [])
+    if lc('manage_lane_nodes') == 'true':
+        managed += ['lane_grid_node', 'lane_path_node']
+    over = (f'/lane/collision_monitor:\n  ros__parameters:\n'
             f'    lidar.enabled: {"true" if use_lidar else "false"}\n'
+            f'/lane/local_costmap/local_costmap:\n  ros__parameters:\n    stvl_layer:\n'
+            f'      observation_sources: '
+            f'{"lidar_mark lidar_clear depth_mark" if use_lidar else "depth_mark"}\n'
             f'/lane_drive:\n  ros__parameters:\n    wait_start: {lc("wait_start")}\n'
+            f'    managed_nodes: {managed}\n'
             f'    pan_mode: {lc("pan_mode")}\n'
             f'    pan_fixed_publish: {lc("pan_fixed_publish")}\n'
             f'    arm_release_service: "{lc("arm_release_service")}"\n'
@@ -51,8 +59,6 @@ def nodes(context):
         Node(package='nav2_controller', executable='controller_server', name='controller_server',
              namespace='lane', output='screen', parameters=files,
              remappings=[('cmd_vel', 'cmd_vel_raw' if use_cm else lc('cmd_out'))]),
-        Node(package='nav2_lifecycle_manager', executable='lifecycle_manager',
-             name='lifecycle_manager', namespace='lane', output='screen', parameters=files),
         Node(package='lane_nav', executable='lane_drive', name='lane_drive', output='screen',
              parameters=files),
     ]
@@ -75,8 +81,11 @@ def generate_launch_description():
                                           '시험: /lane/cmd_test'),
         DeclareLaunchArgument('use_collision_monitor', default_value='true',
                               description='false: 제어기 명령을 바로 cmd_out 으로 (4-1 과 같음)'),
-        DeclareLaunchArgument('use_lidar', default_value='true',
-                              description='false: 라이다 점군이 없을 때 (bringup with_nav:=false)'),
+        DeclareLaunchArgument('use_lidar', default_value='false',
+                              description='true: 라이다 점군도 충돌 감시 / 지역 지도에 (기본은 헤드 깊이만)'),
+        DeclareLaunchArgument('manage_lane_nodes', default_value='true',
+                              description='true: lane_drive 가 lane_grid_node / lane_path_node 도 '
+                                          '출발할 때 활성, 끝나면 비활성으로'),
         DeclareLaunchArgument('wait_start', default_value='true',
                               description='true: /lane_drive/start 를 기다림 / false: 켜자마자 출발'),
         DeclareLaunchArgument('pan_mode', default_value='none',

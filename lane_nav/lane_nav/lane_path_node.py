@@ -15,6 +15,9 @@
   DONE    정지 유지. ~/stop 또는 ~/start 로 다시
 
 서비스: ~/start, ~/stop (std_srvs/Trigger)
+
+라이프사이클 노드: 활성일 때만 격자 / TF 를 구독하고 path_rate 로 계산한다. 비활성이 되면 IDLE (팬 0 을 한 번 냄).
+  autostart (기본 true) : 켜자마자 activate. lane_stack.launch.py 는 false 로 띄우고 lane_drive 가 켜고 끈다.
 """
 import math
 import time
@@ -23,7 +26,7 @@ from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import OccupancyGrid, Path
 import numpy as np
 import rclpy
-from rclpy.node import Node
+from rclpy.lifecycle import Node, State, TransitionCallbackReturn
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
 from std_msgs.msg import Float64, String
@@ -98,19 +101,73 @@ class LanePathNode(Node):
         self.scan_dir = 0.0             # 훑는 방향 (+1 / -1, 0 = 안 훑는 중)
 
         self.tf_buf = Buffer()
-        self.tf_listener = TransformListener(self.tf_buf, self)
+        self.tf_listener = None
+        self.io = []                    # 활성일 때만 있는 구독 / 타이머
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        self.create_subscription(OccupancyGrid, '/lane_grid', self.on_grid, latched)
-        self.create_subscription(OccupancyGrid, '/lane/known', self.on_known, latched)
-        self.create_subscription(PoseStamped, '/lane/finish', self.on_finish, 1)
+        self.latched = latched
         self.path_pub = self.create_publisher(Path, '/lane/path', 1)
         self.state_pub = self.create_publisher(String, '/lane/state', latched)
         self.pan_pub = self.create_publisher(Float64, '/lane/pan_target', 1)
         self.create_service(Trigger, '~/start', self.on_start)
         self.create_service(Trigger, '~/stop', self.on_stop)
         self.walls_cli = self.create_client(Trigger, f'/{self.grid_node}/start_walls')
-        self.create_timer(1.0 / self.path_rate, self.tick)
         self.publish_state('대기')
+        if self.declare_parameter('autostart', True).value:
+            self.trigger_configure()
+            self.trigger_activate()
+        else:
+            self.get_logger().info('비활성으로 대기 (lane_drive 가 출발할 때 활성)')
+
+    # ---------------- 라이프사이클 ----------------
+    def on_configure(self, state: State) -> TransitionCallbackReturn:
+        return TransitionCallbackReturn.SUCCESS
+
+    def on_activate(self, state: State) -> TransitionCallbackReturn:
+        if not self.io:
+            self.tf_buf.clear()
+            self.tf_listener = TransformListener(self.tf_buf, self)
+            self.grid, self.known, self.grid_t = None, None, 0.0
+            self.io = [
+                self.create_subscription(OccupancyGrid, '/lane_grid', self.on_grid, self.latched),
+                self.create_subscription(OccupancyGrid, '/lane/known', self.on_known, self.latched),
+                self.create_subscription(PoseStamped, '/lane/finish', self.on_finish, 1),
+                self.create_timer(1.0 / self.path_rate, self.tick)]
+        self.get_logger().info('활성: 격자 / TF 구독')
+        return TransitionCallbackReturn.SUCCESS
+
+    def on_deactivate(self, state: State) -> TransitionCallbackReturn:
+        self.close_io()
+        self.get_logger().info('비활성: IDLE, 구독 끊음')
+        return TransitionCallbackReturn.SUCCESS
+
+    def on_cleanup(self, state: State) -> TransitionCallbackReturn:
+        self.close_io()
+        return TransitionCallbackReturn.SUCCESS
+
+    def on_shutdown(self, state: State) -> TransitionCallbackReturn:
+        self.close_io()
+        return TransitionCallbackReturn.SUCCESS
+
+    def close_io(self):
+        if self.state != IDLE:
+            self.set_state(IDLE, '비활성')
+        self.path = None
+        if self.io:
+            self.publish_path(None)                     # 빈 경로 (따라가던 쪽이 멈추게)
+            self.publish_pan(None)                      # IDLE -> 팬 가운데 쪽으로
+            self.publish_state('비활성')
+        for x in self.io:
+            if hasattr(x, 'cancel'):
+                self.destroy_timer(x)
+            else:
+                self.destroy_subscription(x)
+        self.io = []
+        if self.tf_listener is not None:
+            self.tf_listener.unregister()
+            self.tf_listener = None
+
+    def active(self):
+        return bool(self.io)
 
     # ---------------- 입력 ----------------
     def on_grid(self, msg):
@@ -130,6 +187,9 @@ class LanePathNode(Node):
             self.set_state(FINISH, '노란 선 확정')
 
     def on_start(self, req, res):
+        if not self.active():
+            res.success, res.message = False, '비활성 (lane_drive 가 먼저 활성으로 바꿔야 함)'
+            return res
         if not self.walls_cli.service_is_ready():
             res.success, res.message = False, f'{self.walls_cli.srv_name} 없음 (lane_grid_node 확인)'
             return res

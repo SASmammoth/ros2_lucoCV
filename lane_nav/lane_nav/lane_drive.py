@@ -31,8 +31,14 @@
                          (bringup pan_fixed:=false 일 때 LucoPanFixed 대신)
     상태: waiting_start -> preparing -> starting -> ... -> stopping -> succeeded | failed: <이유>
 
-  출발 준비 (preparing): [팔 해제] -> [pan_node] -> [격자 초기화 (reset_on_start): /lane_grid_node/reset 뒤
-    새 /lane_grid 가 한 번 올 때까지 기다림 (격자가 로봇 위치를 다시 잡아야 출발 가상 벽이 그려짐)] -> 경로 시작
+  라이프사이클 (managed_nodes, 기본 /lane/controller_server, /lane/collision_monitor, lane_grid_node,
+    lane_path_node): 켜지면 configure 만 해 두고(비활성), 출발할 때 활성, 끝나면(succeeded / failed / 취소)
+    다시 비활성. 차선 주행이 아닐 때는 영상 처리 / 지역 지도 / 제어기가 CPU 를 안 씀 (3D 주행과 같이 켜 둠).
+    태스크 플래너 상태(planner_state_topic)가 LANE_DRIVE 에서 다른 것으로 바뀌면 실행 중이어도 끝내고 끈다
+    (보통은 플래너가 /lane_drive/cancel 을 먼저 부름).
+
+  출발 준비 (preparing): [노드 활성] -> [팔 해제] -> [pan_node]
+    -> [격자 초기화 (reset_on_start): /lane_grid_node/reset 뒤 새 /lane_grid 가 한 번 올 때까지 기다림 (격자가 로봇 위치를 다시 잡아야 출발 가상 벽이 그려짐)] -> 경로 시작
 """
 import os
 import re
@@ -51,6 +57,8 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from sensor_msgs.msg import JointState
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
+
+from .lifecycle_group import LifecycleGroup
 
 IDLE, PREPARE, STARTING, RUNNING, CLEANUP = 'IDLE', 'PREPARE', 'STARTING', 'RUNNING', 'CLEANUP'
 PAN_CMD = ['ros2', 'run', 'luco_vision', 'pan_node', '--ros-args',
@@ -96,6 +104,12 @@ class LaneDrive(Node):
         self.pan_fixed_publish = p('pan_fixed_publish', False).value
         self.pan_joint = p('pan_joint', 'camera_pan_joint').value
         self.arm_timeout = p('arm_service_timeout', 10.0).value
+        # 라이프사이클 (위 docstring). 비우면 노드 상태를 건드리지 않음
+        managed = list(p('managed_nodes', ['lane/controller_server', 'lane/collision_monitor',
+                                           'lane_grid_node', 'lane_path_node']).value)
+        self.lc_timeout = p('lifecycle_timeout', 20.0).value
+        self.planner_stage = p('planner_stage', 'LANE_DRIVE').value
+        planner_topic = p('planner_state_topic', '/task_planner/state').value
         arm_rel = p('arm_release_service', '').value
         arm_acq = p('arm_acquire_service', '').value
 
@@ -120,6 +134,10 @@ class LaneDrive(Node):
         self.step, self.step_t, self.step_fut = '', 0.0, None
         self.final = None               # CLEANUP 뒤에 낼 (상태, warn)
 
+        self.lc = LifecycleGroup(self, managed)     # 처음엔 configure 까지만 (비활성)
+        self.planner_state = ''
+        if planner_topic:
+            self.create_subscription(String, planner_topic, self.on_planner, 10)
         self.mode = IDLE
         self.lane_state, self.lane_text = '', ''
         self.path, self.path_t = None, -1e9
@@ -168,12 +186,19 @@ class LaneDrive(Node):
         self.lane_text = msg.data
         self.lane_state = msg.data.split(' ', 1)[0] if msg.data else ''
 
+    def on_planner(self, msg):
+        prev, self.planner_state = self.planner_state, msg.data
+        if prev == self.planner_stage and msg.data != prev and self.mode in (PREPARE, STARTING,
+                                                                             RUNNING):
+            self.end(f'failed: 태스크 플래너가 {self.planner_stage} 를 나감 ({msg.data})', warn=True)
+
     def on_start(self, req, res):
         if self.mode != IDLE:
             res.success, res.message = False, '이미 실행 중'
             return res
-        need = [(self.action_name, self.follow.server_is_ready()),
-                (self.path_start.srv_name, self.path_start.service_is_ready())]
+        # 제어기 액션 서버는 활성으로 바꾼 뒤에 확인 (configure 전에는 없음)
+        need = [(self.path_start.srv_name, self.path_start.service_is_ready())]
+        need += [(f'{n}/change_state', False) for n in self.lc.missing()]
         for cli in (self.arm_release, self.arm_acquire):
             if cli is not None:
                 need.append((cli.srv_name, cli.service_is_ready()))
@@ -208,9 +233,13 @@ class LaneDrive(Node):
         self.prepare_next('')
 
     def prepare_next(self, done):
-        """출발 준비 다음 단계: 팔 해제 -> pan_node -> 격자 초기화 -> 경로 시작 (해당 없는 단계는 건너뜀)."""
-        order = ['arm', 'pan', 'grid']
+        """출발 준비 다음 단계: 노드 활성 -> 팔 해제 -> pan_node -> 격자 초기화 -> 경로 시작."""
+        order = ['activate', 'arm', 'pan', 'grid']
         for step in order[order.index(done) + 1 if done in order else 0:]:
+            if step == 'activate' and self.lc.items:
+                self.lc.set_target('active')
+                self.set_step('activate')
+                return
             if step == 'arm' and self.arm_release is not None:
                 self.set_step('arm', self.arm_release.call_async(Trigger.Request()))
                 return
@@ -222,6 +251,9 @@ class LaneDrive(Node):
                     self.set_step('grid', self.grid_reset.call_async(Trigger.Request()))
                     return
                 self.get_logger().warn(f'{self.grid_reset.srv_name} 없음: 격자 초기화 없이 출발')
+            if step == 'grid' and self.lc.items and done != 'grid':
+                self.set_step('grid_wait')      # 막 활성: 처리된 프레임(자세)이 있어야 출발 가상 벽을 그림
+                return
         self.go_starting()
 
     def go_starting(self):
@@ -238,8 +270,7 @@ class LaneDrive(Node):
         if stop_path and self.path_stop.service_is_ready():
             self.path_stop.call_async(Trigger.Request())
         if self.pan_proc is None and not self.arm_released:
-            self.mode = IDLE
-            self.status(text, warn)
+            self.go_idle(text, warn)
             return
         # 팬 가운데 → pan_node 종료 → 팔 다시 잡기 → 그 뒤에 최종 상태 (tick_cleanup)
         self.mode = CLEANUP
@@ -247,8 +278,15 @@ class LaneDrive(Node):
         self.status('stopping')
         self.set_step('center' if self.pan_proc is not None else 'pan_exit')
 
+    def go_idle(self, text, warn=False):
+        """끝: 노드 비활성 + 최종 상태."""
+        self.mode = IDLE
+        self.lc.set_target('inactive')
+        self.status(text, warn)
+
     def tick(self):
         t = self.now()
+        self.lc.tick(t)
         if self.mode == IDLE:
             if not self.wait_start and self.follow.server_is_ready() \
                     and self.path_start.service_is_ready():
@@ -314,7 +352,16 @@ class LaneDrive(Node):
 
     # ---------------- 팬 / 팔 ----------------
     def tick_prepare(self, t):
-        if self.step == 'arm':
+        if self.step == 'activate':
+            if self.lc.done():
+                if not self.follow.server_is_ready():
+                    self.end(f'failed: 없음: {self.action_name}', warn=True, stop_path=False)
+                    return
+                self.prepare_next('activate')
+            elif t - self.step_t > self.lc_timeout:
+                self.end(f'failed: 노드 활성화 안 됨 ({self.lc.describe()})', warn=True,
+                         stop_path=False)
+        elif self.step == 'arm':
             if self.step_fut.done():
                 r = self.step_fut.result()
                 if r is None or not r.success:
@@ -393,10 +440,9 @@ class LaneDrive(Node):
             self.finish_cleanup()
 
     def finish_cleanup(self):
-        self.mode = IDLE
         text, warn = self.final or ('failed: 정리', True)
         self.final = None
-        self.status(text, warn)
+        self.go_idle(text, warn)
 
     def publish_fixed_pan(self):
         """pan_node 가 없는 동안 camera_pan_joint = 0 (카메라 TF 가 끊기지 않게, LucoPanFixed 대신)."""

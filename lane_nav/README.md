@@ -94,8 +94,10 @@ rviz2
 - 충돌 방지 (4-2, 실제 물체만. 차선은 경로가 피함):
   - 헤드 깊이: `lane_grid_node` 가 바닥 위 6 cm ~ 70 cm 점을 `/lane/obstacles` 로 (몸체 상자 안 제외).
     카메라가 45° 아래를 봐서 로봇 중심 약 0.43 ~ 0.7 m 앞 물체의 아랫부분만 보인다.
-  - 라이다: 팀 `/fastlio2/body_cloud_nav` (bringup `with_nav:=true` 일 때만). 카메라 쪽 약 60° 는 팔에 가려 안 보임.
-    라이다 없이 켤 때는 `drive.launch.py use_lidar:=false` (안 그러면 collision_monitor 가 멈출 수 있음).
+  - 라이다: **기본으로 안 씀** (`use_lidar` 기본 `false`). 켜면(`use_lidar:=true`, bringup `with_nav:=true` 필요)
+    팀 `/fastlio2/body_cloud_nav` 를 옆 · 뒤 감시에 쓴다 (카메라 쪽 약 60° 는 팔에 가려 안 보임).
+    2026-12-16 bag: FAST-LIO 가 밀려 점군이 1 초 넘게 늦으면 collision_monitor 가 `invalid source` 로 멈춤
+    (188 초에 84 번, 제어기는 0.35 m/s 를 내는데 바퀴는 0 → `error_code 105`). 그래서 끔.
   - 지역 지도(STVL, 1 초 뒤 사라짐) → RPP 가 충돌 예상 시 멈춤. `/lane/collision_monitor` 가 1.2 초 안에 닿을 것
     같으면 감속 · 정지. 막히면 `lane_drive` 는 `stopped:` 로 기다리고, 15 초 넘게 막히면 `failed`.
   - bag + 가짜 고정 장애물: 로봇 앞면 약 15 cm 앞에서 정지, 지나간 뒤 다시 출발.
@@ -103,7 +105,7 @@ rviz2
 ```bash
 ros2 launch luco_bringup luco.launch.py with_cameras:=false use_mock_arm:=true pan_fixed:=false
 ros2 launch lane_nav lane_nav.launch.py
-ros2 launch lane_nav drive.launch.py                           # 라이다 없으면 use_lidar:=false, 충돌 감시 끄기 use_collision_monitor:=false
+ros2 launch lane_nav drive.launch.py                           # 라이다도: use_lidar:=true, 충돌 감시 끄기 use_collision_monitor:=false
 ros2 service call /lane_drive/start std_srvs/srv/Trigger       # 출발 (lane_path_node 도 같이 시작)
 ros2 topic echo /lane_drive/status                             # starting -> running | finishing | stopped: .. -> succeeded | failed: ..
 ros2 service call /lane_drive/cancel std_srvs/srv/Trigger      # 정지
@@ -113,8 +115,24 @@ ros2 service call /lane_drive/cancel std_srvs/srv/Trigger      # 정지
 
 ```bash
 ros2 launch lane_nav replay.launch.py bag:=<bag> compressed:=true
-ros2 launch lane_nav drive.launch.py use_sim_time:=true cmd_out:=/lane/cmd_test use_lidar:=false
+ros2 launch lane_nav drive.launch.py use_sim_time:=true cmd_out:=/lane/cmd_test
 ```
+
+### 라이프사이클 (켜고 끄기)
+
+`lane_grid_node`, `lane_path_node` 는 라이프사이클 노드다. `lane_drive` 가 `/lane/controller_server`,
+`/lane/collision_monitor` 와 함께 관리한다 (nav2 `lifecycle_manager` 는 안 씀).
+
+| 때 | 노드 상태 | CPU |
+|---|---|---|
+| `lane_drive` 가 뜬 뒤 (대기) | 비활성 (configure 만) | 영상 처리 · 지역 지도 · 제어기 쉼 |
+| `/lane_drive/start` (태스크 플래너 `LANE_DRIVE`) | 활성 → 출발 준비 | 사용 |
+| `succeeded` / `failed` / `/lane_drive/cancel` / 플래너가 `LANE_DRIVE` 를 나감 | 다시 비활성 | 쉼 |
+
+- 헤드 카메라 드라이버는 계속 켜져 있다 (GUI 영상, 다른 단계).
+- `lane_nav.launch.py` 를 혼자 띄우면(`autostart:=true` 기본) 바로 활성 (bag 재생 / 검출 확인).
+  `lane_drive` 가 같이 떠 있으면 대기 중엔 비활성으로 돌려놓는다. 건드리지 않으려면 `drive.launch.py manage_lane_nodes:=false`.
+- 손으로 확인: `ros2 lifecycle get /lane_grid_node`, `ros2 lifecycle set /lane_grid_node activate`
 
 ### 팀 bringup 통합 · 태스크 플래너 (4-5)
 
