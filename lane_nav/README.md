@@ -78,6 +78,24 @@ ros2 param set /camera_calib_tf enable true
 ros2 param set /camera_calib_tf mount_correction_deg "[-0.35, -3.10]"   # 손으로 (파일엔 저장 안 함)
 ```
 
+**보정값 재기 (GUI 버튼용)**: `~/calibrate` (std_srvs/Trigger) 가 `check_camera_pose` 를 실행한다.
+`pan_node` 가 있으면 pan 을 돌려 두 보정을 다 재고, 없으면(브링업만 켠 상태) 지금 pan 으로
+**카메라 보정만** 다시 맞춘다 (pan 축 보정은 그대로, `camera_only:=true`). 저장되면 바로 TF 에 들어간다.
+로봇을 평평한 바닥에 두고 카메라 앞 1 m 를 비운 뒤 부를 것.
+
+| `/camera_calib/status` | 뜻 |
+|---|---|
+| `running` | 재는 중 (15~30 초) |
+| `ok: ...` | 지금 보정이 맞음 (저장 안 함) |
+| `saved: ...` | 새 보정값 저장 → TF 에 바로 적용 |
+| `not_saved: <이유>` | 저장 안 함 (바닥이 평평하지 않음, 바뀐 양이 `max_change_deg` 2° 초과 등) |
+| `failed: <이유>` | 깊이 영상 / TF 없음 (`timeout` 60 초) |
+
+```bash
+ros2 service call /camera_calib_tf/calibrate std_srvs/srv/Trigger    # 이미 재는 중이면 success=false
+ros2 topic echo /camera_calib/status
+```
+
 ### 3. 확인 순서 (명세 11.4)
 
 1. **카메라 장착 확인** (로봇을 평평한 바닥에, 화면 아래쪽이 바닥만 보이게):

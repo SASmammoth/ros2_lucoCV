@@ -21,6 +21,7 @@ import numpy as np
 from .ros_util import lens_transform, mount_rotation
 
 APPLIED_TOPIC = '/camera_calib/applied'     # std_msgs/String JSON, transient local
+STATUS_TOPIC = '/camera_calib/status'       # check_camera_pose 진행 / 결과 (String, transient local)
 MARKER = 'camera_calib_tf original '
 
 

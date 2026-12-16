@@ -39,7 +39,7 @@ from std_msgs.msg import Float64, String
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from . import calib
-from .calib_urdf import APPLIED_TOPIC, parse_applied, undo_correction
+from .calib_urdf import APPLIED_TOPIC, parse_applied, STATUS_TOPIC, undo_correction
 from .core import ground
 from .ros_util import corrected_camera, image_to_numpy, transform_to_matrix
 
@@ -77,15 +77,16 @@ def expected_pose(T_raw, offset, camera_deg, mount_deg):
     return plane_pose(n_up, T[2, 3])
 
 
-def fit_corrections(samples, offset, x0, use_mount):
+def fit_corrections(samples, offset, x0, use_mount, keep_mount=False):
     """측정들에 맞는 보정 [cam_pitch, cam_roll, mount_x, mount_y] (deg). 가우스-뉴턴 (수치 미분).
 
-    samples: [(T_raw, 측정 피치, 측정 롤), ...]. use_mount=False 면 카메라 보정 2개만.
+    samples: [(T_raw, 측정 피치, 측정 롤), ...]. use_mount=False 면 카메라 보정 2개만
+    (keep_mount=True 면 pan 축 보정은 x0 값 그대로, False 면 0).
     반환: (x, 잔차 최대 deg)
     """
     idx = [0, 1, 2, 3] if use_mount else [0, 1]
     x = np.array(x0, float)
-    if not use_mount:
+    if not use_mount and not keep_mount:
         x[2:] = 0.0
 
     def resid(v):
@@ -136,6 +137,15 @@ class CheckCameraPose(Node):
         self.sweep = list(p('pan_sweep_deg', [-40.0, 0.0, 40.0]).value)   # camera_pan_joint (시계 +)
         self.settle = p('settle', 2.5).value
         pan_topic = p('pan_topic', '/lane/pan_target').value
+        # pan 을 못 돌렸을 때(pan_node 없음): true 면 pan 축 보정은 그대로 두고 카메라 보정만 저장
+        self.camera_only = p('camera_only', False).value
+        self.max_change = p('max_change_deg', 2.0).value       # camera_only: 이보다 크게 바뀌면 저장 안 함
+        self.max_plane_rms = p('max_plane_rms_mm', 3.0).value  # camera_only: 바닥 평면 잔차 한계
+        self.timeout = p('timeout', 60.0).value                # 이 안에 못 끝나면 실패
+        # 진행 / 결과: running → ok / saved / not_saved / failed (GUI 용, camera_calib_tf ~/calibrate)
+        self.status_pub = self.create_publisher(
+            String, p('status_topic', STATUS_TOPIC).value,
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         # camera_calib_tf 가 보정을 TF 에 넣었으면 그 보정을 되돌린(보정 전 URDF) 자세로 잰다
         self.applied = None
         self.calib_wait = p('calib_wait', 3.0).value     # /camera_calib/applied 를 기다리는 시간 (s)
@@ -156,11 +166,21 @@ class CheckCameraPose(Node):
         self.t_start = time.monotonic()
         self.create_timer(0.1, self.on_timer)
         self.get_logger().info(f'pan {self.sweep}° 에서 각각 바닥 {self.frames} 프레임')
+        self.status('running')
+
+    def status(self, text):
+        self.status_pub.publish(String(data=text))
 
     def on_info(self, msg):
         self.K = np.array(msg.k, float).reshape(3, 3)
 
     def on_timer(self):
+        if time.monotonic() - self.t_start > self.timeout:
+            why = (f'{self.timeout:.0f}초 안에 못 끝남 (깊이 {self.depth_topic}, '
+                   f'TF {self.base_frame} ← {self.optical_frame} 확인)')
+            self.get_logger().error(why)
+            self.status(f'failed: {why}')
+            raise SystemExit
         if not self.checked_pan and len(self.sweep) > 1:
             # CycloneDDS 유니캐스트에서는 상대 노드를 찾는 데 몇 초 걸릴 수 있음 → 최대 5초 기다림
             waited = time.monotonic() - self.t_start
@@ -267,12 +287,17 @@ class CheckCameraPose(Node):
         log('기준(대략): 높이 ±10 mm, 피치 · 롤 ±0.5° 안이면 OK (피치 0.5° = 1 m 앞에서 약 3 cm)')
         if worst <= 0.3:
             log('→ 지금 설정으로 OK')
+            self.status(f'ok: 지금 설정으로 OK (최대 차이 {worst:.2f}°)')
             raise SystemExit
         samples = [(T, m[1], m[2]) for _, T, m, _ in self.samples]
         x0 = self.camera_deg + self.mount_deg
         pans = [s[0] for s in self.samples]
         use_mount = len(pans) >= 3 and max(pans) - min(pans) >= 30.0     # 실제로 돌았을 때만
-        x, res = fit_corrections(samples, off, x0, False)
+        single = not use_mount and self.camera_only     # pan 축 보정은 그대로, 카메라 보정만
+        x, res = fit_corrections(samples, off, x0, False, keep_mount=single)
+        if single:
+            log('pan 을 돌리지 않아 카메라 보정만 다시 맞춤 (pan 축 보정 '
+                f'{self.mount_deg} 는 그대로)')
         if use_mount:
             xm, rm = fit_corrections(samples, off, x0, True)
             log(f'카메라 보정만으로 맞추면 남는 오차 {res:.2f}° / pan 축 보정까지 하면 {rm:.2f}°')
@@ -284,20 +309,31 @@ class CheckCameraPose(Node):
         why_not = None
         if not self.save:
             why_not = 'save:=false'
-        elif not use_mount:
+        elif not use_mount and not single:
             why_not = ('pan 을 돌려 재지 않아 카메라 / pan 축 보정을 가를 수 없음 '
-                       '(pan_node 와 bringup pan_fixed:=false 로 다시)')
+                       '(pan_node 와 bringup pan_fixed:=false 로 다시, '
+                       '또는 camera_only:=true 로 카메라 보정만)')
+        elif single and max(s[3] for s in self.samples) > self.max_plane_rms:
+            why_not = (f'바닥 평면 잔차 {max(s[3] for s in self.samples):.1f} mm > '
+                       f'{self.max_plane_rms} mm (바닥이 평평하지 않거나 물체가 보임)')
+        elif single and np.abs(np.subtract(x[:2], x0[:2])).max() > self.max_change:
+            why_not = (f'카메라 보정이 {np.abs(np.subtract(x[:2], x0[:2])).max():.2f}° 바뀜 > '
+                       f'max_change_deg {self.max_change}° (측정 확인: 바닥, 시야)')
         elif res > self.save_max_err:
             why_not = f'남는 오차 {res:.2f}° > save_max_err {self.save_max_err}° (측정 확인: 바닥, 시야)'
         if why_not:
             self.get_logger().warn(f'저장 안 함: {why_not}')
+            self.status(f'not_saved: {why_not}')
             log('  이 값으로 확인: ros2 run lane_nav check_camera_pose --ros-args '
                 f'-p camera_correction_deg:="[{x[0]:.2f}, {x[1]:.2f}]" '
                 f'-p mount_correction_deg:="[{x[2]:.2f}, {x[3]:.2f}]"')
         else:
             pans_txt = '/'.join(f'{a:+.0f}' for a in pans)
+            note = ' 카메라 보정만' if single else ''
             path = calib.save(self.calib_file, x[:2], x[2:],
-                              f'(pan {pans_txt}°, 남는 오차 {res:.2f}°)')
+                              f'(pan {pans_txt}°, 남는 오차 {res:.2f}°){note}')
+            self.status(f'saved: camera_correction_deg [{x[0]:.2f}, {x[1]:.2f}], '
+                        f'mount_correction_deg [{x[2]:.2f}, {x[3]:.2f}]{note}')
             log(f'저장함: {path}  -> camera_calib_tf 가 떠 있으면 바로 TF 에 적용 '
                 '(아니면 lane_nav.launch.py 를 다시 켜면). 한 번 더 실행하면 이 값으로 확인')
         raise SystemExit
@@ -311,6 +347,7 @@ def main():
     except (KeyboardInterrupt, SystemExit, ExternalShutdownException):
         pass
     finally:
+        time.sleep(1.0)                 # 마지막 상태(status)가 전달될 시간
         node.destroy_node()
         rclpy.try_shutdown()
 
