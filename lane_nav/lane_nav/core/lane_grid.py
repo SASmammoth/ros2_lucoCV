@@ -31,6 +31,11 @@ class GridParams:
     # 이 프레임 수 이상 보여야 "본 적 있음". 벽이 켜지려면 S_on/a_hit = 2 번 찍혀야 하므로 같게 맞춘다.
     # 1 이면 처음 보인 프레임에 선 너머까지 known 이 되어, 벽이 켜지기 전에 채우기가 선을 넘어 샌다
     known_min: int = 2
+    # 따로 떨어진 작은 벽 덩어리 지우기 (빛번짐). 틈 잇기(gap_close) 한 벽에서 8-연결 덩어리의 벽 칸 수가
+    # 이보다 적고 이번 프레임에 한 칸도 안 찍혔으면 그 덩어리를 격자에서 지운다 (0 이면 끔).
+    # 안 보이는 칸(사각지대)은 miss 로 안 깎여 빛번짐이 keep_dist 만큼 남던 문제. 지금 찍히는 덩어리는
+    # 남김 (새 벽이 시야 끝에서 조금씩 들어올 때 지워지지 않게). 가상 벽(add_segments)은 지우지 않음
+    min_wall_cells: int = 0
 
 
 def _shift(a, di, dj, fill):
@@ -61,6 +66,7 @@ class LaneGrid:
         self.known = np.zeros((n, n), bool)
         self.known_s = np.full((n, n), -np.inf)
         self.known_n = np.zeros((n, n), np.int16)     # 보인 프레임 수 (known_min 까지만 셈)
+        self.pinned = np.zeros((n, n), bool)          # 가상 벽 칸 (작은 덩어리 지우기에서 제외)
         self.s = 0.0                # 누적 주행거리 (식 5)
         self._centers = None
 
@@ -102,6 +108,7 @@ class LaneGrid:
         self.known = _shift(self.known, di, dj, False)
         self.known_s = _shift(self.known_s, di, dj, -np.inf)
         self.known_n = _shift(self.known_n, di, dj, 0)
+        self.pinned = _shift(self.pinned, di, dj, False)
         self.i0, self.j0 = new_i0, new_j0
 
     # ---------- 갱신 ----------
@@ -134,6 +141,27 @@ class LaneGrid:
         self.known_n[visible] = np.minimum(self.known_n[visible] + 1, self.p.known_min)
         self.known_s[visible] = self.s
         self._forget()
+        self._drop_small(hit)
+
+    def _drop_small(self, hit):
+        """벽 칸이 min_wall_cells 개 미만인 덩어리 중 이번에 안 찍히고 가상 벽도 없는 것을 지운다."""
+        k = self.p.min_wall_cells
+        if k <= 0 or not self.wall.any():
+            return
+        n, lab = cv2.connectedComponents(self.walls(closed=True).astype(np.uint8), connectivity=8)
+        if n <= 1:
+            return
+        own = lab[self.wall]                                  # 실제 벽 칸만 셈 (틈 잇기로 생긴 칸 제외)
+        cnt = np.bincount(own, minlength=n)
+        keep = cnt >= k
+        keep[np.unique(lab[hit & self.wall])] = True
+        keep[np.unique(lab[self.pinned])] = True
+        keep[0] = True
+        drop = ~keep[lab] & self.wall
+        if drop.any():
+            self.S[drop] = 0.0
+            self.s_seen[drop] = -np.inf
+            self.wall[drop] = False
 
     def _forget(self):
         """식 (5): s − s_seen > keep_dist 이면 S = 0. 시간으로는 지우지 않는다 (멈춰 있으면 그대로)."""
@@ -143,6 +171,7 @@ class LaneGrid:
         self.known_n[(self.s - self.known_s) > p.keep_dist] = 0
         self.known = self.known_n >= p.known_min
         self.wall = (self.S >= p.s_on) | (self.wall & (self.S > p.s_off))
+        self.pinned &= self.wall
 
     def add_segments(self, segs_xy):
         """가상 벽 (7.4): odom 선분 [(x0, y0, x1, y1), ...] 을 점수 S_max 벽으로 그린다. 7.2 규칙으로 사라짐."""
@@ -155,6 +184,7 @@ class LaneGrid:
         self.S[m] = self.p.s_max
         self.s_seen[m] = self.s
         self.wall |= m
+        self.pinned |= m
 
     # ---------- 출력 ----------
     def walls(self, closed=True):

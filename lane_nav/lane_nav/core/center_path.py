@@ -38,9 +38,10 @@ class PathParams:
     relax_step: float = 0.01        # 한 번에 미는 최대 거리 (m)
     relax_sigma: float = 0.15       # 미는 양을 경로 따라 퍼뜨리는 폭 (m)
     check_skip: float = 0.20        # 외형 검사로 자를 때 앞 이 거리는 보지 않음 (출발 직후는 제어기 몫)
-    # 작은 벽 덩어리 무시 (m, 가로 · 세로 모두 이보다 작으면). 0 이면 끔. 빛번짐 / 바닥 물체 부스러기가
-    # 차로 가운데에 점 벽으로 남아 목표 · 경로를 망가뜨림 (2026-12-16 bag). /lane_grid 자체는 그대로
-    min_wall_blob: float = 0.0
+    # 작은 벽 덩어리 무시: 8-연결 덩어리의 칸 수가 이보다 적으면. 0 이면 끔. 빛번짐 / 바닥 물체 부스러기가
+    # 차로 가운데에 점 벽으로 남아 목표 · 경로를 망가뜨림 (2026-12-16 bag). 처음엔 가로 · 세로 10 cm 기준이었으나
+    # 칸 수 기준으로 바꿈 (2026-12-16). 지금 찍히는 덩어리용: 안 찍히는 것은 LaneGrid.min_wall_cells 가 격자에서 지움
+    min_wall_cells: int = 0
     footprint: Footprint = field(default_factory=Footprint)
 
 
@@ -140,12 +141,12 @@ def with_yaw(xy):
     return np.column_stack([xy, np.arctan2(d[:, 1], d[:, 0])])
 
 
-def drop_small_walls(walls, res, ext_max):
-    """가로 · 세로 크기가 모두 ext_max (m) 미만인 벽 덩어리를 뺀 사본 (빛번짐 / 바닥 물체 부스러기)."""
+def drop_small_walls(walls, min_cells):
+    """칸 수가 min_cells 미만인 8-연결 벽 덩어리를 뺀 사본 (빛번짐 / 바닥 물체 부스러기)."""
     n, lab, st, _ = cv2.connectedComponentsWithStats(walls.astype(np.uint8), connectivity=8)
     if n <= 1:
         return walls
-    small = np.maximum(st[:, 2], st[:, 3]) * res < ext_max
+    small = st[:, cv2.CC_STAT_AREA] < min_cells
     small[0] = False
     return walls & ~small[lab]
 
@@ -160,8 +161,8 @@ def plan(walls, known, origin, res, pose, p: PathParams = None, stop_line=None):
     p = p or PathParams()
     fp = p.footprint
     n0, n1 = walls.shape
-    if p.min_wall_blob > 0:
-        walls = drop_small_walls(walls, res, p.min_wall_blob)
+    if p.min_wall_cells > 0:
+        walls = drop_small_walls(walls, p.min_wall_cells)
 
     # ---- 8.1 채울 수 있는 칸 ----
     robot = np.zeros(walls.shape, np.uint8)

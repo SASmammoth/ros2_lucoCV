@@ -102,7 +102,8 @@ class LaneGridNode(Node):
             a_hit=p('a_hit', 2.0).value, a_miss=p('a_miss', 1.0).value,
             s_max=p('s_max', 10.0).value, s_on=p('s_on', 4.0).value, s_off=p('s_off', 1.0).value,
             keep_dist=p('keep_dist', 2.5).value, k_rot=p('k_rot', 0.0).value,
-            gap_close=p('gap_close', 0.10).value, known_min=p('known_min', 2).value)
+            gap_close=p('gap_close', 0.10).value, known_min=p('known_min', 2).value,
+            min_wall_cells=p('min_wall_cells', 0).value)
         # 출발 가상 벽 (7.4)
         self.start_side_y = p('start_side_y', 0.31).value
         self.start_rear = p('start_rear', 0.31).value        # 회전 중심 → 몸체 뒤끝

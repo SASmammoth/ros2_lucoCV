@@ -4,7 +4,7 @@
 # 팀 nav2.yaml 의 FollowPath 와 다른 점:
 #   - allow_reversing: true      카메라 쪽(정면) = base_footprint 뒤쪽 → RPP 기준으로는 후진으로 달림
 #   - use_rotate_to_heading: false  차로 안 제자리 회전 금지 (대각선 0.74 m > 차로 폭, 명세)
-#   - 저속 (desired_linear_vel 0.15), 짧은 lookahead (sim_track 0.35)
+#   - 기본 속도 desired_linear_vel 0.4 (2026-12-16, 처음 0.15), 짧은 lookahead (sim_track 0.35)
 # 4-2 충돌 방지 (실제 물체만. 차선은 lane_path_node 가 경로로 피함):
 #   지역 지도 STVL = 헤드 깊이(정면, /lane/obstacles) [+ use_lidar:=true 면 라이다(옆 · 뒤)], 1 초 뒤 사라짐
 #   -> RPP use_collision_detection: 경로를 따라가면 1 초 안에 외형이 물체에 닿을 것 같으면 멈춤
@@ -39,7 +39,8 @@
       yaw_goal_tolerance: 3.15          # 방향은 보지 않음
     LaneFollow:
       plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
-      desired_linear_vel: 0.15          # 처음엔 천천히. drive_guard 가 바퀴 1.5 rad/s(약 0.17 m/s) 아래 명령은 올림
+      desired_linear_vel: 0.4           # 2026-12-16 0.15 → 0.4. 급커브는 아래 regulated 로 감속.
+                                        # drive_guard 가 바퀴 1.5 rad/s(약 0.17 m/s) 아래 명령은 올림
       lookahead_dist: 0.35
       min_lookahead_dist: 0.25
       max_lookahead_dist: 0.5

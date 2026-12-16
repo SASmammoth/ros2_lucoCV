@@ -59,7 +59,7 @@ class LanePathNode(Node):
             fill_front=p('fill_front', 0.60).value,
             goal_min_forward=p('goal_min_forward', 0.20).value,
             relax_target=p('relax_target', 0.04).value,
-            min_wall_blob=p('min_wall_blob', 0.0).value,
+            min_wall_cells=p('min_wall_cells', 0).value,
             footprint=self.fp)
         self.path_rate = p('path_rate', 5.0).value
         self.leak_frames = p('leak_frames', 5).value
