@@ -111,4 +111,15 @@ def merge_frames(frames, fit_params, max_pos_std=0.01, max_theta_std_deg=3.0):
     return out
 
 
-__all__ = ['Box', 'BoxSpec', 'CloudParams', 'FitParams', 'estimate_frame', 'merge_frames']
+def select_boxes(boxes, class_name=''):
+    """
+    class_name 으로 거른 뒤 고르는 순서로 정렬: ok 인 것 → 신뢰도 높은 것 → base 원점에 가까운 것.
+
+    class_name 이 비면 모든 종류. 반환 list 의 첫 번째가 서비스 응답의 box.
+    """
+    picked = [b for b in boxes if not class_name or b.spec.name == class_name]
+    return sorted(picked, key=lambda b: (not b.ok, -b.score, float(np.hypot(*b.beta[:2]))))
+
+
+__all__ = ['Box', 'BoxSpec', 'CloudParams', 'FitParams', 'estimate_frame', 'merge_frames',
+           'select_boxes']

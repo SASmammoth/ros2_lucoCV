@@ -5,7 +5,8 @@
 결과를 응답 message 와 ~/boxes 에 JSON 으로 냄. ~/markers, ~/debug/compressed 는 RViz 용.
 auto_period > 0 이면 그 주기로 스스로 추정 (디버그용).
 
-인터페이스 msg(BoxPose)는 매니퓰레이터 담당과 정하기 전이라 std_msgs/String(JSON) 사용.
+~/get_pose (luco_interfaces/GetBoxPose) 는 태스크 플래너·팔 쪽에서 쓰는 조회 서비스.
+가장 최근 추정 결과(refresh=true 면 지금 새로 추정한 결과)를 x, y, th 등 필드로 돌려줌.
 """
 import json
 import os
@@ -24,7 +25,8 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
-from std_msgs.msg import String
+from luco_interfaces.srv import GetBoxPose
+from std_msgs.msg import Header, String
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
@@ -32,7 +34,8 @@ from visualization_msgs.msg import Marker, MarkerArray
 from .box_fit import BoxSpec, corners, FitParams
 from .cloud import draw_wireframe, EDGES
 from .detector import Detector
-from .estimator import CloudParams, estimate_frame, merge_frames
+from .estimator import CloudParams, estimate_frame, merge_frames, select_boxes
+from .interface import box_to_msg
 
 
 def color_to_bgr(msg):
@@ -117,6 +120,8 @@ class BoxPoseNode(Node):
         self.collecting = False
         self.lock = threading.Lock()
         self.enough = threading.Event()
+        self.run_lock = threading.Lock()    # ~/get_pose(refresh) 와 타이머가 동시에 추정하지 않게
+        self.last = None                    # 최근 추정 (stamp, boxes, n_frames). 없으면 None
 
         self.tf_buffer = Buffer()
         # TF 는 전용 노드+스레드로 받음 (추정 중에도 계속 갱신되도록)
@@ -129,6 +134,7 @@ class BoxPoseNode(Node):
 
         sensor_group = MutuallyExclusiveCallbackGroup()
         work_group = MutuallyExclusiveCallbackGroup()
+        query_group = MutuallyExclusiveCallbackGroup()  # 추정 중에도 최근 결과는 바로 응답
         qos = (QoSProfile(depth=2, reliability=ReliabilityPolicy.RELIABLE)
                if reliable else qos_profile_sensor_data)
         self.create_subscription(CameraInfo, info, self.on_info, qos,
@@ -139,10 +145,12 @@ class BoxPoseNode(Node):
         self.sync = message_filters.ApproximateTimeSynchronizer(subs, queue_size=5, slop=0.03)
         self.sync.registerCallback(self.on_images)
         self.create_service(Trigger, '~/estimate', self.on_estimate, callback_group=work_group)
+        self.create_service(GetBoxPose, '~/get_pose', self.on_get_pose,
+                            callback_group=query_group)
         if auto_period > 0:
             self.create_timer(auto_period, self.run, callback_group=work_group)
         self.get_logger().info(
-            f'준비됨: {[s.name for s in self.specs.values()]}, 서비스 ~/estimate')
+            f'준비됨: {[s.name for s in self.specs.values()]}, 서비스 ~/estimate, ~/get_pose')
 
     def on_info(self, msg):
         self.k = (msg.k[0], msg.k[4], msg.k[2], msg.k[5])
@@ -158,6 +166,43 @@ class BoxPoseNode(Node):
 
     def on_estimate(self, request, response):
         response.success, response.message = self.run()
+        return response
+
+    def on_get_pose(self, request, response):
+        """최근(refresh 면 새로 추정한) 결과에서 class_name 상자를 골라 응답."""
+        response.header.frame_id = self.base_frame
+        if request.refresh:
+            before = self.last
+            ok, text = self.run()
+            if self.last is before:         # 추정 자체가 안 됨 (영상·TF 없음 등)
+                response.success, response.message = False, text
+                return response
+        last = self.last
+        if last is None:
+            response.success = False
+            response.message = '아직 추정 결과 없음: refresh=true 로 호출하거나 auto_period 설정'
+            return response
+        stamp, boxes, n_frames = last
+        age = (self.get_clock().now() - Time.from_msg(stamp)).nanoseconds * 1e-9
+        response.header = Header(frame_id=self.base_frame, stamp=stamp)
+        response.age, response.n_frames = max(0.0, age), n_frames
+        floor_z, tol = self.fit_params.floor_z, self.fit_params.sym90_tol
+        picked = select_boxes(boxes, request.class_name)
+        response.boxes = [box_to_msg(b, floor_z, tol) for b in picked]
+        if picked:
+            response.box = response.boxes[0]
+        if request.max_age > 0 and age > request.max_age:
+            response.success = False
+            response.message = f'결과가 오래됨: {age:.1f}s > max_age {request.max_age:.1f}s'
+        elif not picked:
+            response.success = False
+            response.message = f'{request.class_name or "상자"} 검출 없음'
+        else:
+            b = response.box
+            response.success = b.ok
+            response.message = (f'{b.class_name} x={b.x:+.3f} y={b.y:+.3f} '
+                                f'th={np.rad2deg(b.th):+.1f}deg'
+                                + ('' if b.ok else f' NG: {b.reason}'))
         return response
 
     def collect(self, timeout=5.0):
@@ -179,7 +224,11 @@ class BoxPoseNode(Node):
         return T
 
     def run(self):
-        """한 번 추정. (성공 여부, JSON 또는 실패 이유)."""
+        """한 번 추정. (성공 여부, JSON 또는 실패 이유). 결과가 나오면 self.last 갱신."""
+        with self.run_lock:
+            return self._run()
+
+    def _run(self):
         start = time.monotonic()
         frames = self.collect()
         if not frames or self.k is None:
@@ -206,6 +255,7 @@ class BoxPoseNode(Node):
             if not box.ok:
                 self.get_logger().warning(f'{box.spec.name}: {box.reason}')
         header = frames[-1][0].header
+        self.last = (header.stamp, boxes, len(results))
         data = {
             'frame_id': self.base_frame,
             'stamp': header.stamp.sec + header.stamp.nanosec * 1e-9,
@@ -271,7 +321,7 @@ class BoxPoseNode(Node):
 def main(args=None):
     rclpy.init(args=args)
     node = None
-    executor = MultiThreadedExecutor(num_threads=3)
+    executor = MultiThreadedExecutor(num_threads=4)
     try:
         node = BoxPoseNode()
         executor.add_node(node)

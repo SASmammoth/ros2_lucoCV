@@ -1,0 +1,14 @@
+# box_pose_node 의 상자 자세 조회 (~/get_pose).
+
+string class_name           # 이 상자만 (예: 00_supply_box). 비우면 모든 종류
+bool refresh                # true: 새 프레임 n_frames 장으로 지금 추정 (수 초 걸림)
+                            # false: 가장 최근 추정 결과를 바로 돌려줌
+float32 max_age             # 최근 결과가 이보다 오래되면(초) 실패. 0 이면 제한 없음
+---
+bool success                # box 가 있고 box.ok 이면 true
+string message              # 요약 또는 실패 이유
+std_msgs/Header header      # 결과 좌표계(frame_id)와 추정에 쓴 마지막 영상 시각(stamp)
+float32 age                 # 응답 시점에서 결과의 나이 (초)
+int32 n_frames              # 추정에 쓴 프레임 수
+BoxPose box                 # 고른 상자 하나 (ok 우선, 신뢰도 높은 것, 가까운 것 순)
+BoxPose[] boxes             # 검출된 모든 상자 (class_name 으로 거른 뒤)
