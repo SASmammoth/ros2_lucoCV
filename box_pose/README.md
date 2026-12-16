@@ -17,12 +17,44 @@ openvino 는 venv 에 설치: `python3 -m venv --system-site-packages ~/venvs/vi
 
 ```bash
 source ~/luco_ws/install/setup.bash
-ros2 launch box_pose box_pose.launch.py
+ros2 launch box_pose box_pose.launch.py              # 바로 active
+ros2 launch box_pose box_pose.launch.py autostart:=false   # inactive 로 대기 (아래 라이프사이클)
 ```
 
 - 결과: `/box_pose_node/boxes` (JSON), `/box_pose_node/markers`, `/box_pose_node/debug/compressed`
 - 한 번만 추정: `ros2 service call /box_pose_node/estimate std_srvs/srv/Trigger`
 - 설정(상자 치수, 카메라 오프셋 등): `config/box_pose.yaml`
+
+## 라이프사이클 (켜고 끄기)
+
+`box_pose_node` 는 라이프사이클 노드. 상자 단계에서만 카메라를 처리하도록 켜고 끌 수 있음.
+
+| 상태 | 하는 일 | 서비스 응답 |
+|---|---|---|
+| unconfigured | 파라미터만 선언 | `success=false` (`비활성 (unconfigured)`) |
+| inactive | 모델 로드됨, 카메라·TF 구독 안 함 (CPU 쉼) | `success=false` (`비활성 (inactive)`) |
+| active | 카메라·TF 구독, `auto_period` 타이머로 추정 | 정상 동작 |
+
+| 전환 | 하는 일 |
+|---|---|
+| `configure` | 파라미터 다시 읽기, 상자 치수 확인, 모델 로드 (수 초). 실패하면 unconfigured 로 남음 |
+| `activate` | 카메라·TF 구독 시작, 이전 결과 버림 |
+| `deactivate` | 구독 끊음. 진행 중인 추정은 실패로 끝남 |
+| `cleanup` | 모델·발행자 해제 (파라미터를 바꾼 뒤 다시 `configure` 하면 반영) |
+
+- `autostart:=true`(기본): 뜨자마자 configure → activate (지금까지와 같음).
+- `autostart:=false`: configure 까지만 하고 inactive 로 대기. 모델이 미리 올라가 있어 activate 는 바로 됨.
+- 서비스(`~/get_pose`, `~/estimate`)는 상태와 상관없이 항상 있어서 부르는 쪽이 멈추지 않음.
+
+```bash
+ros2 launch box_pose box_pose.launch.py autostart:=false
+ros2 lifecycle get /box_pose_node              # inactive
+ros2 lifecycle set /box_pose_node activate     # 상자 단계 시작
+ros2 lifecycle set /box_pose_node deactivate   # 상자 단계 끝
+```
+
+태스크 플래너(Python)에서는 `lifecycle_msgs/srv/ChangeState` 를 `/box_pose_node/change_state` 로
+호출 (`transition.id`: `Transition.TRANSITION_ACTIVATE` = 3, `TRANSITION_DEACTIVATE` = 4).
 
 ## 서비스 `~/get_pose` (태스크 플래너·팔 용)
 

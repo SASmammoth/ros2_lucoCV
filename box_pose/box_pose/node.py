@@ -7,6 +7,9 @@ auto_period > 0 이면 그 주기로 스스로 추정 (디버그용).
 
 ~/get_pose (luco_interfaces/GetBoxPose) 는 태스크 플래너·팔 쪽에서 쓰는 조회 서비스.
 가장 최근 추정 결과(refresh=true 면 지금 새로 추정한 결과)를 x, y, th 등 필드로 돌려줌.
+
+라이프사이클 노드: active 일 때만 카메라를 구독하고 추정함 (BoxPoseNode 독스트링).
+autostart=true(기본)면 뜨자마자 active, false 면 inactive 로 대기.
 """
 import json
 import os
@@ -15,17 +18,17 @@ import time
 
 import cv2
 from geometry_msgs.msg import Point
+from luco_interfaces.srv import GetBoxPose
 import message_filters
 import numpy as np
 import rclpy
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
-from rclpy.node import Node
+from rclpy.lifecycle import Node, State, TransitionCallbackReturn
 from rclpy.qos import qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
-from luco_interfaces.srv import GetBoxPose
 from std_msgs.msg import Header, String
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
@@ -64,26 +67,75 @@ def tf_to_matrix(tf):
 
 
 class BoxPoseNode(Node):
+    """
+    라이프사이클 노드. 상태별로 하는 일:
+
+      unconfigured : 파라미터만 선언. 서비스는 있지만 success=false 로 응답
+      inactive     : 모델(OpenVINO) 로드, 발행자 준비. 카메라·TF 는 구독 안 함 (CPU 쉼)
+      active       : 카메라·TF 구독, auto_period 타이머. ~/estimate, ~/get_pose 동작
+    """
+
     def __init__(self):
         super().__init__('box_pose_node')
+        self.read_params()                  # 선언 (값은 on_configure 에서 다시 읽음)
+        autostart = self.declare_parameter('autostart', True).value
 
+        self.specs = {}
+        self.detector = None
+        self.k = None
+        self.frames = []
+        self.collecting = False
+        self.active = False
+        self.lc_state = 'unconfigured'      # 응답 메시지용 (unconfigured / inactive / active)
+        self.lock = threading.Lock()
+        self.enough = threading.Event()
+        self.run_lock = threading.Lock()    # ~/get_pose(refresh) 와 타이머가 동시에 추정하지 않게
+        self.last = None                    # 최근 추정 (stamp, boxes, n_frames). 없으면 None
+        self.tf_buffer = None
+        self.tf_node = None
+        self.tf_listener = None
+        self.pubs = []                      # configure 에서 만들고 cleanup 에서 없앰
+        self.io = []                        # 활성일 때만 있는 구독·타이머
+        self._subs = []                     # message_filters 구독
+
+        self.sensor_group = MutuallyExclusiveCallbackGroup()
+        self.work_group = MutuallyExclusiveCallbackGroup()
+        query_group = MutuallyExclusiveCallbackGroup()  # 추정 중에도 최근 결과는 바로 응답
+        # 서비스는 상태와 상관없이 항상 있음 (부르는 쪽이 기다리다 멈추지 않게, 비활성이면 실패 응답)
+        self.create_service(Trigger, '~/estimate', self.on_estimate,
+                            callback_group=self.work_group)
+        self.create_service(GetBoxPose, '~/get_pose', self.on_get_pose,
+                            callback_group=query_group)
+
+        if autostart:
+            if self.trigger_configure() == TransitionCallbackReturn.SUCCESS:
+                self.trigger_activate()
+        else:
+            if self.trigger_configure() == TransitionCallbackReturn.SUCCESS:
+                self.get_logger().info('비활성으로 대기 (activate 하면 추정 시작)')
+
+    def read_params(self):
+        """파라미터를 읽음. 처음 부르면 기본값으로 선언 (cleanup → configure 로 다시 읽을 수 있음)."""
         def p(name, default):
+            if self.has_parameter(name):
+                return self.get_parameter(name).value
             return self.declare_parameter(name, default).value
 
-        model_dir = p('model_dir', os.path.join(
+        self.model_dir = p('model_dir', os.path.join(
             os.environ.get('LUCO_MODEL_DIR', '~/luco_ws/model'), 'box_openvino_model'))
-        device = p('device', 'AUTO')
+        self.device = p('device', 'AUTO')
         self.conf = p('conf', 0.5)
-        color = p('color_topic', '/camera/camera/color/image_raw')
-        depth = p('depth_topic', '/camera/camera/aligned_depth_to_color/image_raw')
-        info = p('info_topic', '/camera/camera/color/camera_info')
+        self.color_topic = p('color_topic', '/camera/camera/color/image_raw')
+        self.depth_topic = p('depth_topic', '/camera/camera/aligned_depth_to_color/image_raw')
+        self.info_topic = p('info_topic', '/camera/camera/color/camera_info')
         self.base_frame = p('base_frame', 'base_link')
         # realsense 의 frame_id 는 luco URDF 와 이어져 있지 않아 URDF 프레임 이름을 지정
         self.optical_frame = p('optical_frame', 'head_camera_optical_frame')
         # optical_frame 원점에서 D435 컬러 렌즈까지 (optical 좌표: 오른쪽, 아래, 앞, m).
         # URDF head_camera_link 는 본체 앞면 가운데라 렌즈는 왼쪽 32.5mm, 앞면에서 4.3mm 뒤
         self.camera_offset = np.array(p('camera_offset', [-0.0325, 0.0, -0.0023]), float)
-        reliable = p('qos_reliable', True)
+        self.qos = (QoSProfile(depth=2, reliability=ReliabilityPolicy.RELIABLE)
+                    if p('qos_reliable', True) else qos_profile_sensor_data)
 
         self.cloud_params = CloudParams(
             depth_scale=p('depth_scale', 0.001), max_range=p('max_range', 2.0),
@@ -98,59 +150,116 @@ class BoxPoseNode(Node):
             open_box_drop_inner=p('open_box_drop_inner', True))
         self.n_frames = p('n_frames', 5)
         self.publish_markers = p('publish_markers', True)
-        auto_period = p('auto_period', 0.0)
+        self.auto_period = p('auto_period', 0.0)
 
-        self.specs = {}
+        self.box_params = []
         for i, (name, is_open) in enumerate((('00_supply_box', False), ('01_victim_box', True))):
-            name = p(f'box{i}_name', name)
-            size = list(p(f'box{i}_size', [0.0, 0.0, 0.0]))     # TODO(경민): L, W, H (m)
-            is_open = p(f'box{i}_open', is_open)
-            wall = p(f'box{i}_wall_t', 0.005)
-            floor = p(f'box{i}_floor_t', 0.005)
+            self.box_params.append((
+                p(f'box{i}_name', name),
+                list(p(f'box{i}_size', [0.0, 0.0, 0.0])),         # TODO(경민): L, W, H (m)
+                p(f'box{i}_open', is_open), p(f'box{i}_wall_t', 0.005),
+                p(f'box{i}_floor_t', 0.005)))
+
+    # ---------------- 라이프사이클 ----------------
+    def on_configure(self, state: State) -> TransitionCallbackReturn:
+        """unconfigured → inactive: 파라미터 읽기, 상자 치수, 모델 로드, 발행자."""
+        self.read_params()
+        self.specs = {}
+        for i, (name, size, is_open, wall, floor) in enumerate(self.box_params):
             if len(size) == 3 and min(size) > 0:
                 self.specs[i] = BoxSpec(name, *map(float, size), is_open, wall, floor)
             else:
                 self.get_logger().warning(f'{name}: box{i}_size 가 없어 이 상자는 추정하지 않음')
         if not self.specs:
-            raise SystemExit('상자 치수가 하나도 없음: config/box_pose.yaml 의 box0_size 를 채우기')
+            self.get_logger().error('상자 치수가 하나도 없음: config/box_pose.yaml 의 box0_size')
+            return TransitionCallbackReturn.FAILURE
+        try:
+            self.detector = Detector(self.model_dir, self.device)
+        except (SystemExit, Exception) as e:     # 모델 폴더 없음, openvino 없음 등
+            self.get_logger().error(f'모델 로드 실패: {e}')
+            return TransitionCallbackReturn.FAILURE
+        self.pubs = [self.create_publisher(String, '~/boxes', 1),
+                     self.create_publisher(MarkerArray, '~/markers', 1),
+                     self.create_publisher(CompressedImage, '~/debug/compressed', 1)]
+        self.result_pub, self.marker_pub, self.debug_pub = self.pubs
+        self.lc_state = 'inactive'
+        self.get_logger().info(f'configure: {[s.name for s in self.specs.values()]}, 모델 로드됨')
+        return TransitionCallbackReturn.SUCCESS
 
-        self.detector = Detector(model_dir, device)
+    def on_activate(self, state: State) -> TransitionCallbackReturn:
+        """inactive → active: 카메라·TF 구독 시작. 이전 결과는 버림."""
+        self.last = None
+        self.open_io()
+        self.active, self.lc_state = True, 'active'
+        self.get_logger().info(
+            f'활성: 구독 {self.color_topic} + depth, 서비스 ~/estimate, ~/get_pose'
+            + (f', {self.auto_period}s 마다 자동 추정' if self.auto_period > 0 else ''))
+        return TransitionCallbackReturn.SUCCESS
+
+    def on_deactivate(self, state: State) -> TransitionCallbackReturn:
+        """active → inactive: 구독을 끊어 CPU 를 쉼. 진행 중인 추정은 실패로 끝남."""
+        self.active = False
+        self.enough.set()                   # 영상을 기다리던 추정 스레드를 깨움
+        self.close_io()
+        self.lc_state = 'inactive'
+        self.get_logger().info('비활성: 카메라·TF 구독 끊음')
+        return TransitionCallbackReturn.SUCCESS
+
+    def on_cleanup(self, state: State) -> TransitionCallbackReturn:
+        """inactive → unconfigured: 모델과 발행자 해제."""
+        self.release()
+        self.lc_state = 'unconfigured'
+        return TransitionCallbackReturn.SUCCESS
+
+    def on_shutdown(self, state: State) -> TransitionCallbackReturn:
+        self.active = False
+        self.enough.set()
+        self.close_io()
+        self.release()
+        self.lc_state = 'finalized'
+        return TransitionCallbackReturn.SUCCESS
+
+    def open_io(self):
+        if self.io:
+            return
         self.k = None
-        self.frames = []
-        self.collecting = False
-        self.lock = threading.Lock()
-        self.enough = threading.Event()
-        self.run_lock = threading.Lock()    # ~/get_pose(refresh) 와 타이머가 동시에 추정하지 않게
-        self.last = None                    # 최근 추정 (stamp, boxes, n_frames). 없으면 None
-
         self.tf_buffer = Buffer()
         # TF 는 전용 노드+스레드로 받음 (추정 중에도 계속 갱신되도록)
         self.tf_node = rclpy.create_node('box_pose_tf', use_global_arguments=False)
         self.tf_listener = TransformListener(self.tf_buffer, self.tf_node, spin_thread=True)
-
-        self.result_pub = self.create_publisher(String, '~/boxes', 1)
-        self.marker_pub = self.create_publisher(MarkerArray, '~/markers', 1)
-        self.debug_pub = self.create_publisher(CompressedImage, '~/debug/compressed', 1)
-
-        sensor_group = MutuallyExclusiveCallbackGroup()
-        work_group = MutuallyExclusiveCallbackGroup()
-        query_group = MutuallyExclusiveCallbackGroup()  # 추정 중에도 최근 결과는 바로 응답
-        qos = (QoSProfile(depth=2, reliability=ReliabilityPolicy.RELIABLE)
-               if reliable else qos_profile_sensor_data)
-        self.create_subscription(CameraInfo, info, self.on_info, qos,
-                                 callback_group=sensor_group)
-        subs = [message_filters.Subscriber(self, Image, t, qos_profile=qos,
-                                           callback_group=sensor_group)
-                for t in (color, depth)]
-        self.sync = message_filters.ApproximateTimeSynchronizer(subs, queue_size=5, slop=0.03)
+        self.io = [self.create_subscription(CameraInfo, self.info_topic, self.on_info, self.qos,
+                                            callback_group=self.sensor_group)]
+        if self.auto_period > 0:
+            self.io.append(self.create_timer(self.auto_period, self.run,
+                                             callback_group=self.work_group))
+        self._subs = [message_filters.Subscriber(self, Image, t, qos_profile=self.qos,
+                                                 callback_group=self.sensor_group)
+                      for t in (self.color_topic, self.depth_topic)]
+        self.sync = message_filters.ApproximateTimeSynchronizer(self._subs, queue_size=5,
+                                                                slop=0.03)
         self.sync.registerCallback(self.on_images)
-        self.create_service(Trigger, '~/estimate', self.on_estimate, callback_group=work_group)
-        self.create_service(GetBoxPose, '~/get_pose', self.on_get_pose,
-                            callback_group=query_group)
-        if auto_period > 0:
-            self.create_timer(auto_period, self.run, callback_group=work_group)
-        self.get_logger().info(
-            f'준비됨: {[s.name for s in self.specs.values()]}, 서비스 ~/estimate, ~/get_pose')
+
+    def close_io(self):
+        for x in self.io:
+            if hasattr(x, 'cancel'):            # 타이머
+                self.destroy_timer(x)
+            else:
+                self.destroy_subscription(x)
+        for s in self._subs:
+            self.destroy_subscription(s.sub)
+        self.io, self._subs = [], []
+        if self.tf_listener is not None:
+            self.tf_listener.executor.shutdown()
+            self.tf_node.destroy_node()
+            self.tf_listener = self.tf_node = None
+
+    def release(self):
+        with self.run_lock:                 # 진행 중인 추정이 끝난 뒤 모델을 놓음
+            self.detector = None
+        for pub in self.pubs:
+            self.destroy_publisher(pub)
+        self.pubs = []
+        self.last = None
 
     def on_info(self, msg):
         self.k = (msg.k[0], msg.k[4], msg.k[2], msg.k[5])
@@ -171,6 +280,10 @@ class BoxPoseNode(Node):
     def on_get_pose(self, request, response):
         """최근(refresh 면 새로 추정한) 결과에서 class_name 상자를 골라 응답."""
         response.header.frame_id = self.base_frame
+        if not self.active:
+            response.success = False
+            response.message = f'비활성 ({self.lc_state}): activate 한 뒤 호출'
+            return response
         if request.refresh:
             before = self.last
             ok, text = self.run()
@@ -226,11 +339,15 @@ class BoxPoseNode(Node):
     def run(self):
         """한 번 추정. (성공 여부, JSON 또는 실패 이유). 결과가 나오면 self.last 갱신."""
         with self.run_lock:
+            if not self.active or self.detector is None:
+                return False, f'비활성 ({self.lc_state}): activate 한 뒤 호출'
             return self._run()
 
     def _run(self):
         start = time.monotonic()
         frames = self.collect()
+        if not self.active:
+            return self.fail('추정 중에 비활성으로 바뀜')
         if not frames or self.k is None:
             return self.fail('영상 또는 camera_info 가 안 들어옴')
         results, errors = [], []
@@ -330,9 +447,10 @@ def main(args=None):
         pass
     finally:
         if node is not None:
+            node.active = False
             node.enough.set()           # 영상을 기다리던 작업 스레드를 바로 깨움
         executor.shutdown(timeout_sec=1.0)
-        if node is not None:
+        if node is not None and node.tf_listener is not None:
             node.tf_listener.executor.shutdown()
         rclpy.try_shutdown()
 

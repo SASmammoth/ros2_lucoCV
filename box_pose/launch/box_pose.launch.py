@@ -8,6 +8,8 @@
     ros2 launch box_pose box_pose.launch.py
 
 이미 켜져 있는 것은 끄기: camera:=false, pan:=false, rsp:=false (로봇 bringup 사용 시 rsp:=false).
+box_pose_node 는 라이프사이클 노드. autostart:=false 면 모델만 올리고 inactive 로 대기
+(태스크 플래너가 상자 단계에서 activate, 끝나면 deactivate).
 openvino 가 venv 에 있으면 ~/venvs/vision 을 자동으로 씀. 다른 곳이면 python:=<경로>.
 """
 import os
@@ -37,6 +39,7 @@ def generate_launch_description():
         ('pointcloud', 'false'),                # 포인트클라우드 토픽 (대역폭 큼)
         ('serial_no', "'233522070244'"),        # 헤드 D435
         ('auto_period', '3.0'),                 # 0 이면 ~/estimate 호출 때만 추정
+        ('autostart', 'true'),                  # false: inactive 로 대기 (activate 해야 추정)
         ('python', venv if os.path.exists(venv) else ''),
         ('params', params),
     ]
@@ -64,6 +67,9 @@ def generate_launch_description():
                  condition=IfCondition(LaunchConfiguration('pan'))),
             Node(package='box_pose', executable='box_pose_node', output='screen',
                  prefix=LaunchConfiguration('python'),
-                 parameters=[LaunchConfiguration('params'), {'auto_period': ParameterValue(
-                     LaunchConfiguration('auto_period'), value_type=float)}]),
+                 parameters=[LaunchConfiguration('params'), {
+                     'auto_period': ParameterValue(LaunchConfiguration('auto_period'),
+                                                   value_type=float),
+                     'autostart': ParameterValue(LaunchConfiguration('autostart'),
+                                                 value_type=bool)}]),
         ])
