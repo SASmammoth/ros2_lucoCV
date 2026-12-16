@@ -135,6 +135,7 @@ class LaneDrive(Node):
         self.arm_released = False
         self.step, self.step_t, self.step_fut = '', 0.0, None
         self.final = None               # CLEANUP 뒤에 낼 (상태, warn)
+        self.start_fut = None           # lane_path_node ~/start 응답
 
         self.lc = LifecycleGroup(self, managed)     # 처음엔 configure 까지만 (비활성)
         self.planner_state = ''
@@ -262,7 +263,7 @@ class LaneDrive(Node):
         self.mode = STARTING
         self.start_t = self.now()
         self.status('starting')
-        self.path_start.call_async(Trigger.Request())
+        self.start_fut = self.path_start.call_async(Trigger.Request())
 
     def set_step(self, step, fut=None):
         self.step, self.step_t, self.step_fut = step, self.now(), fut
@@ -306,6 +307,15 @@ class LaneDrive(Node):
             self.end('failed: pan_node 가 꺼짐 (U2D2 / 모터 확인)', warn=True)
             return
         if self.mode == STARTING:
+            fut, self.start_fut = self.start_fut, None
+            if fut is not None and not fut.done():
+                self.start_fut = fut                    # 아직 응답 없음
+            elif fut is not None:
+                r = fut.result()
+                if r is None or not r.success:          # 거절 이유를 그대로 (예: 비활성)
+                    why = getattr(r, 'message', '응답 없음')
+                    self.end(f'failed: lane_path_node 출발 거절 ({why})', warn=True)
+                    return
             if self.lane_state in ('RUN', 'FINISH'):
                 self.mode = RUNNING
             elif t - self.start_t > 5.0:

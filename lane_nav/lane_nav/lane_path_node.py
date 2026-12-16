@@ -255,19 +255,24 @@ class LanePathNode(Node):
             self.publish_pan(None)
             self.publish_state(self.reason)
             return
+        # 아래에서 일찍 끝나는 경우도 /lane/state 를 냄. 안 내면 토픽에 지난 값(IDLE 등)이 남아
+        # lane_drive 가 진짜 이유 대신 'RUN 이 안 됨 (IDLE)' 로 실패함 (2026-12-16: pan TF 가 끊겨 격자가 안 옴)
         if time.monotonic() - self.grid_t > self.sensor_timeout:
-            self.stop('격자(/lane_grid)가 안 옴')
+            self.stop('격자(/lane_grid)가 안 옴 (lane_grid_node 로그: 영상 / 카메라 TF 확인)')
             self.publish_pan(None)
+            self.publish_state(self.reason)
             return
         try:
             pose = self.robot_pose()
         except TransformException as e:
             self.stop(f'TF {self.odom_frame} ← {self.base_frame} 실패: {e}')
+            self.publish_state(self.reason)
             return
         g = self.grids()
         if g is None:
             self.get_logger().warn('격자 / known 이 아직 없거나 창(origin)이 다름 → 이번 주기 건너뜀',
                                    throttle_duration_sec=2.0)
+            self.publish_state(f'{self.reason} | 격자 / known 기다림')
             return
         walls, known, origin, res = g
         stop_line = self.finish if self.state in (FINISH, STOP) and self.finish else None
