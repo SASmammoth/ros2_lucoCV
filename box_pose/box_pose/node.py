@@ -35,6 +35,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
 from .box_fit import BoxSpec, corners, FitParams
+from .camera_calib import CameraCalib, no_correction
 from .cloud import draw_wireframe, EDGES
 from .detector import Detector
 from .estimator import CloudParams, estimate_frame, merge_frames, select_boxes
@@ -82,6 +83,8 @@ class BoxPoseNode(Node):
 
         self.specs = {}
         self.detector = None
+        self.calib = None
+        self.R_base_mount = None
         self.k = None
         self.frames = []
         self.collecting = False
@@ -150,6 +153,11 @@ class BoxPoseNode(Node):
         self.n_frames = p('n_frames', 5)
         self.publish_markers = p('publish_markers', True)
         self.auto_period = p('auto_period', 0.0)
+        # 카메라 장착 보정: lane_nav check_camera_pose 가 저장한 파일 (camera_calib.py)
+        self.use_calib = p('camera_calib', True)
+        self.calib_file = p('calib_file', os.environ.get(
+            'LANE_NAV_CALIB', '~/.ros/lane_nav/camera_calib.yaml'))
+        self.calib_frame = p('calib_frame', 'base_front')  # mount 보정의 기준 프레임 (lane_nav)
 
         self.box_params = []
         for i, (name, is_open) in enumerate((('00_supply_box', False), ('01_victim_box', True))):
@@ -181,6 +189,7 @@ class BoxPoseNode(Node):
                      self.create_publisher(MarkerArray, '~/markers', 1),
                      self.create_publisher(CompressedImage, '~/debug/compressed', 1)]
         self.result_pub, self.marker_pub, self.debug_pub = self.pubs
+        self.calib = self.make_calib()
         self.lc_state = 'inactive'
         self.get_logger().info(f'configure: {[s.name for s in self.specs.values()]}, 모델 로드됨')
         return TransitionCallbackReturn.SUCCESS
@@ -218,10 +227,30 @@ class BoxPoseNode(Node):
         self.lc_state = 'finalized'
         return TransitionCallbackReturn.SUCCESS
 
+    def make_calib(self):
+        """카메라 장착 보정 (없거나 끄면 None → URDF + camera_offset 만)."""
+        if not self.use_calib:
+            self.get_logger().info('카메라 장착 보정 안 씀 (camera_calib:=false)')
+            return None
+        try:
+            from ament_index_python.packages import get_package_share_directory
+            params_yaml = os.path.join(get_package_share_directory('lane_nav'), 'config',
+                                       'lane_nav.yaml')
+        except Exception:                   # lane_nav 가 설치 안 됨
+            params_yaml = ''
+        calib = CameraCalib(self.calib_file, params_yaml)
+        if not calib.available:
+            self.get_logger().warning('lane_nav 가 없어 카메라 장착 보정을 못 씀')
+            return None
+        calib.refresh()
+        self.get_logger().info(f'카메라 장착 보정: {calib.describe()}')
+        return calib
+
     def open_io(self):
         if self.io:
             return
         self.k = None
+        self.R_base_mount = None            # base_frame ← calib_frame 회전 (처음 쓸 때 TF 로)
         self.tf_buffer = Buffer()
         # TF 는 전용 노드+스레드로 받음 (추정 중에도 계속 갱신되도록)
         self.tf_node = rclpy.create_node('box_pose_tf', use_global_arguments=False)
@@ -332,12 +361,18 @@ class BoxPoseNode(Node):
             return list(self.frames)
 
     def lookup(self, stamp):
+        """base ← 컬러 렌즈 4x4 (URDF TF + camera_offset + 장착 보정)."""
         tf = self.tf_buffer.lookup_transform(
             self.base_frame, self.optical_frame, Time.from_msg(stamp),
             timeout=Duration(seconds=0.2))
         T = tf_to_matrix(tf)
-        T[:3, 3] += T[:3, :3] @ self.camera_offset
-        return T
+        if self.calib is None:
+            return no_correction(T, self.camera_offset)
+        if self.R_base_mount is None:       # 고정 관계 (base_link ← base_front 는 yaw 180°)
+            mount = self.tf_buffer.lookup_transform(
+                self.base_frame, self.calib_frame, Time(), timeout=Duration(seconds=0.2))
+            self.R_base_mount = tf_to_matrix(mount)[:3, :3]
+        return self.calib.apply(T, self.camera_offset, self.R_base_mount)
 
     def run(self):
         """한 번 추정. (성공 여부, JSON 또는 실패 이유). 결과가 나오면 self.last 갱신."""
@@ -348,6 +383,8 @@ class BoxPoseNode(Node):
 
     def _run(self):
         start = time.monotonic()
+        if self.calib is not None and self.calib.refresh():   # check_camera_pose 가 새로 저장
+            self.get_logger().info(f'카메라 장착 보정 다시 읽음: {self.calib.describe()}')
         frames = self.collect()
         if not self.active:
             return self.fail('추정 중에 비활성으로 바뀜')

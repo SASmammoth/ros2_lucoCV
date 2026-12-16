@@ -31,6 +31,9 @@
     publish_markers: true
     auto_period: 0.0                # >0 이면 이 주기(초)로 자동 추정 (RViz 확인용)
     autostart: true                 # 라이프사이클: true 면 바로 active, false 면 unconfigured 로 대기
+    camera_calib: true              # lane_nav check_camera_pose 보정 파일 사용 (바뀌면 자동으로 다시 읽음)
+    # calib_file: 생략하면 ~/.ros/lane_nav/camera_calib.yaml (LANE_NAV_CALIB)
+    calib_frame: "base_front"       # mount_correction_deg 의 기준 프레임 (lane_nav)
     # 상자 바깥 치수 [L, W, H] (m). 0 이면 그 상자는 추정하지 않음
     box0_name: "00_supply_box"
     box0_size: [0.095, 0.095, 0.095]

@@ -8,6 +8,7 @@
   <license>TODO: License declaration</license>
 
   <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>lane_nav</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>lifecycle_msgs</exec_depend>
   <depend>luco_interfaces</depend>

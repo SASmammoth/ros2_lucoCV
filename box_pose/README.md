@@ -29,6 +29,26 @@ ros2 launch box_pose box_pose.launch.py
 - 한 번만 추정: `ros2 service call /box_pose_node/estimate std_srvs/srv/Trigger`
 - 설정(상자 치수, 카메라 오프셋 등): `config/box_pose.yaml`
 
+## 카메라 장착 보정 (lane_nav 와 같은 값)
+
+`lane_nav` 의 `check_camera_pose` 가 저장한 보정 파일(`~/.ros/lane_nav/camera_calib.yaml`)을 같이 씀.
+lane_grid_node 와 같은 카메라 자세로 상자를 계산함. 계산은 lane_nav 함수를 그대로 사용 (`camera_calib.py`).
+
+- configure 할 때 읽고, 추정할 때마다 파일이 바뀌었는지 확인해 바뀌었으면 다시 읽음.
+  `check_camera_pose` 가 새로 저장하면 노드를 다시 켜지 않아도 다음 추정부터 적용됨 (로그 `카메라 장착 보정 다시 읽음`).
+- 파일이 없으면 `lane_nav.yaml` 의 `camera_correction_deg` / `mount_correction_deg` 값.
+- `mount_correction_deg` 는 lane_nav 의 `base_front` 기준이라 TF 로 `base_link` 로 돌려서 적용 (`calib_frame`).
+
+| 파라미터 | 기본 | 뜻 |
+|---|---|---|
+| `camera_calib` | true | false 면 보정 없이 URDF + `camera_offset` 만 (이전 동작) |
+| `calib_file` | `~/.ros/lane_nav/camera_calib.yaml` | 보정 파일 (`LANE_NAV_CALIB` 환경 변수와 같음) |
+| `calib_frame` | `base_front` | `mount_correction_deg` 의 기준 프레임 |
+
+```bash
+ros2 run lane_nav check_camera_pose     # 재고 저장 → box_pose 는 다음 추정부터 자동 적용
+```
+
 ## 라이프사이클 (켜고 끄기)
 
 `box_pose_node` 는 라이프사이클 노드. 상자 단계에서만 카메라를 처리하도록 켜고 끌 수 있음.
