@@ -10,6 +10,11 @@
   → URDF 의 optical_frame(head_camera_optical_frame) TF 를 쓰고, 거기서 컬러 렌즈까지 camera_offset 을 더한다.
   TF 는 영상 stamp 시각으로 조회한다 (최신 TF 를 쓰면 회전 중에 벽이 밀림).
 
+차선 주행 중에만 동작 (idle_when_not_driving, 기본 true)
+  /lane_drive/status 가 대기 (waiting_start / succeeded / failed) 이면 영상 · camera_info · TF 구독을 없애고 쉰다.
+  대기 중에도 영상 처리로 CPU 를 60 % 넘게 써서, 같이 도는 FAST-LIO 가 밀려 3D Nav 가 실패했음 (2026-12-16).
+  lane_drive 가 없으면 (영상 재생, 단독 실행) 항상 동작.
+
 서비스
   ~/reset        (std_srvs/Trigger) 격자 비우기
   ~/start_walls  (std_srvs/Trigger) 지금 자세에서 출발 가상 벽(ㄷ자, 명세 7.4) 그리기
@@ -65,6 +70,9 @@ class LaneGridNode(Node):
         self.tf_timeout = p('tf_timeout', 0.05).value
         self.rate = p('rate', 10.0).value
         self.sensor_timeout = p('sensor_timeout', 0.5).value
+        # 차선 주행 중에만 동작 (모듈 설명 참고). false 면 예전처럼 항상 영상 처리
+        self.idle_enable = p('idle_when_not_driving', True).value
+        self.drive_status_topic = p('drive_status_topic', '/lane_drive/status').value
         # 검출 (명세 5장) — D435 영상으로 다시 잴 것 (hsv_probe)
         self.dp = detect.DetectParams(
             roi_top_ratio=p('roi_top_ratio', 0.0).value,
@@ -139,21 +147,24 @@ class LaneGridNode(Node):
         self.ms = []
 
         self.tf_buf = Buffer(cache_time=Duration(seconds=10.0))
-        self.tf_listener = TransformListener(self.tf_buf, self)
+        self.tf_listener = None
 
         # realsense 는 reliable 로 발행. best effort 로 받으면 큰 영상이 DDS 에서 잘 안 넘어옴 (box_pose 와 같게)
-        qos = (QoSProfile(depth=2, reliability=ReliabilityPolicy.RELIABLE)
-               if p('qos_reliable', True).value else qos_profile_sensor_data)
-        self.create_subscription(CameraInfo, self.info_topic, self.on_info, qos)
+        self.img_qos = (QoSProfile(depth=2, reliability=ReliabilityPolicy.RELIABLE)
+                        if p('qos_reliable', True).value else qos_profile_sensor_data)
         self.create_subscription(Path, '/lane/path', self.on_path, 1)
-        subs = [message_filters.Subscriber(self, Image, self.color_topic, qos_profile=qos)]
-        if self.use_depth:
-            subs.append(message_filters.Subscriber(self, Image, self.depth_topic, qos_profile=qos))
-            self.sync = message_filters.ApproximateTimeSynchronizer(subs, 10, self.sync_slop)
-            self.sync.registerCallback(self.on_frame)
-        else:
-            subs[0].registerCallback(lambda c: self.on_frame(c, None))
-        self._subs = subs
+        self.info_sub = None
+        self._subs = []
+        self.sync = None
+        self.active = False
+        self.drive_status = None
+        if self.idle_enable:
+            self.create_subscription(
+                String, self.drive_status_topic, self.on_drive_status,
+                QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                           durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.create_timer(0.5, self.update_active)
+        self.update_active()
 
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.grid_pub = self.create_publisher(OccupancyGrid, '/lane_grid', latched)
@@ -167,9 +178,64 @@ class LaneGridNode(Node):
         self.create_service(Trigger, '~/start_walls', self.on_start_walls)
         self.create_timer(1.0, self.on_watchdog)
         self.create_timer(0.02, self.process_pending)
-        self.get_logger().info(
-            f'구독: {self.color_topic}' + (f' + {self.depth_topic}' if self.use_depth else '')
-            + f', TF {self.odom_frame} ← {self.base_frame} / {self.optical_frame}')
+
+    # ---------------- 동작 / 대기 ----------------
+    def want_active(self):
+        if not self.idle_enable:
+            return True
+        # lane_drive 가 없으면 (영상 재생, 단독 실행) 항상 동작
+        if self.count_publishers(self.drive_status_topic) == 0:
+            return True
+        s = self.drive_status
+        if s is None:
+            return True
+        return not (s == 'waiting_start' or s.startswith('succeeded') or s.startswith('failed'))
+
+    def on_drive_status(self, msg):
+        self.drive_status = msg.data
+        self.update_active()
+
+    def update_active(self):
+        want = self.want_active()
+        if want != self.active:
+            self.set_active(want)
+
+    def set_active(self, on):
+        """on: 영상 · camera_info · TF 구독. off: 구독을 없애서 CPU 도, 영상 전달도 쉬게 함 (격자는 그대로 둠)."""
+        self.active = on
+        if on:
+            self.tf_listener = TransformListener(self.tf_buf, self)
+            self.info_sub = self.create_subscription(
+                CameraInfo, self.info_topic, self.on_info, self.img_qos)
+            subs = [message_filters.Subscriber(self, Image, self.color_topic,
+                                               qos_profile=self.img_qos)]
+            if self.use_depth:
+                subs.append(message_filters.Subscriber(self, Image, self.depth_topic,
+                                                       qos_profile=self.img_qos))
+                self.sync = message_filters.ApproximateTimeSynchronizer(subs, 10, self.sync_slop)
+                self.sync.registerCallback(self.on_frame)
+            else:
+                subs[0].registerCallback(lambda c: self.on_frame(c, None))
+            self._subs = subs
+            self.get_logger().info(
+                f'동작: 구독 {self.color_topic}' + (f' + {self.depth_topic}' if self.use_depth else '')
+                + f', TF {self.odom_frame} ← {self.base_frame} / {self.optical_frame}')
+        else:
+            for s in self._subs:
+                self.destroy_subscription(s.sub)
+            self._subs = []
+            self.sync = None
+            if self.info_sub is not None:
+                self.destroy_subscription(self.info_sub)
+                self.info_sub = None
+            if self.tf_listener is not None:
+                self.tf_listener.unregister()
+                self.tf_listener = None
+            self.pending.clear()
+            self.last_frame_t = None
+            self.get_logger().info(
+                f'대기: 차선 주행 아님 ({self.drive_status_topic}: {self.drive_status}). '
+                '영상 · TF 구독 끔')
 
     # ---------------- 콜백 ----------------
     def on_info(self, msg):
@@ -207,6 +273,8 @@ class LaneGridNode(Node):
         return res
 
     def on_watchdog(self):
+        if not self.active:
+            return
         if self.last_frame_t is None:
             self.get_logger().warn('아직 영상이 없음 (토픽 / depth 동기 / camera_info 확인)',
                                    throttle_duration_sec=5.0)
