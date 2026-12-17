@@ -83,7 +83,7 @@ ros2 param set /camera_calib_tf mount_correction_deg "[-0.35, -3.10]"   # 손으
 
 | 서비스 | GUI 버튼 | 하는 일 |
 |---|---|---|
-| `~/calibrate_camera` | `ANGLE` | pan_node 를 켜서 pan −40/0/+40° 로 재고 **카메라 각도만** (pan 축 보정은 그대로, `fit:=camera`) |
+| `~/calibrate_camera` | `ANGLE` | pan_node 를 켜서 pan −35/0/+35° 로 재고 **카메라 각도만** (pan 축 보정은 그대로, `fit:=camera`) |
 | `~/calibrate_mount` | `AXIS+ANGLE` | pan_node 를 켜서 돌려 재고 **pan 축 + 카메라 각도** 둘 다 (`fit:=both`) |
 | `~/calibrate` | `ANGLE (PAN FIXED)` | pan_node 없이 지금 pan 으로 카메라 각도만 (`camera_only:=true`, 이전 동작) |
 

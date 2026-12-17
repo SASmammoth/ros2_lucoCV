@@ -14,7 +14,7 @@ pan 에 따라 롤이 바뀌면 pan 축(또는 몸체)이 기운 것 → 두 가
   저장 조건: pan 을 실제로 돌려 쟀고(두 보정을 가를 수 있음) 남는 오차 ≤ save_max_err. save:=false 면 출력만.
 URDF 를 실제 값으로 고치면 보정 파일을 지우고 yaml 값을 0 으로.
 
-    ros2 run lane_nav check_camera_pose                                  # pan −40°, 0°, +40°
+    ros2 run lane_nav check_camera_pose                                  # pan −35°, 0°, +35°
     ros2 run lane_nav check_camera_pose --ros-args -p pan_sweep_deg:="[0.0]"     # pan 안 돌림 (저장 안 함)
     ros2 run lane_nav check_camera_pose --ros-args -p save:=false        # 저장하지 않고 출력만
     ros2 run lane_nav check_camera_pose --ros-args -p fit:=camera        # 돌려 재되 카메라 보정만
@@ -136,7 +136,8 @@ class CheckCameraPose(Node):
         self.frames = p('frames', 15).value
         self.roi = p('roi', [0.25, 0.75, 0.55, 0.95]).value      # 가로 / 세로 비율 [u0, u1, v0, v1]
         self.max_range = p('max_range', 2.0).value
-        self.sweep = list(p('pan_sweep_deg', [-40.0, 0.0, 40.0]).value)   # camera_pan_joint (시계 +)
+        # ±40° 에서는 한쪽 끝에서 왼쪽 바퀴가 영상에 찍혀서 ±35° (2026-12-17)
+        self.sweep = list(p('pan_sweep_deg', [-35.0, 0.0, 35.0]).value)   # camera_pan_joint (시계 +)
         self.settle = p('settle', 2.5).value
         pan_topic = p('pan_topic', '/lane/pan_target').value
         # pan 을 못 돌렸을 때(pan_node 없음): true 면 pan 축 보정은 그대로 두고 카메라 보정만 저장
