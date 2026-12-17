@@ -14,11 +14,15 @@
   ~/reset        (std_srvs/Trigger) 격자 비우기
   ~/start_walls  (std_srvs/Trigger) 지금 자세에서 출발 가상 벽(ㄷ자, 명세 7.4) 그리기
 
+실시간 파라미터: 검출 값(DETECT_LIVE: HSV, top-hat, 면적 / 굵기 필터)은 실행 중에 바꾸면 다음 프레임부터 적용.
+  ros2 param set /lane_grid_node white_v_min 200   (또는 rqt_reconfigure). yaml 에는 저장되지 않음.
+
 라이프사이클 노드: 활성(active)일 때만 영상 / TF 를 구독하고 처리한다 (비활성이면 CPU 거의 0).
   autostart (기본 true) : 켜자마자 configure + activate (혼자 띄우거나 bag 재생할 때).
   lane_stack.launch.py 는 false 로 띄우고 lane_drive 가 출발할 때 활성, 끝나면 비활성으로 바꾼다.
 """
 from collections import deque
+import dataclasses
 import math
 import time
 
@@ -27,6 +31,7 @@ from geometry_msgs.msg import PoseStamped
 import message_filters
 from nav_msgs.msg import OccupancyGrid, Path
 import numpy as np
+from rcl_interfaces.msg import SetParametersResult
 import rclpy
 from rclpy.duration import Duration
 from rclpy.lifecycle import Node, State, TransitionCallbackReturn
@@ -44,6 +49,13 @@ from .core import detect, finish, ground
 from .core.lane_grid import GridParams, LaneGrid
 from .ros_util import (corrected_camera, image_to_numpy, planar_pose, transform_to_matrix,
                        yaw_to_quat)
+
+
+# 실행 중에 바꿀 수 있는 검출 파라미터 (이름 = DetectParams 필드 이름)
+DETECT_LIVE = ('roi_top_ratio', 'white_s_max', 'white_v_min', 'yellow_h', 'yellow_s_min',
+               'yellow_v_min', 'local_contrast', 'local_win', 'tophat_win', 'tophat_min',
+               'tophat_v_min', 'median_px', 'tophat_scale', 'tophat_blob_min', 'min_px_area',
+               'max_line_width', 'min_blob_area')
 
 
 class LaneGridNode(Node):
@@ -86,6 +98,7 @@ class LaneGridNode(Node):
             median_px=p('median_px', 5).value,
             tophat_scale=p('tophat_scale', 0.5).value,
             tophat_blob_min=p('tophat_blob_min', 0).value,
+            min_px_area=p('min_px_area', 0).value,
             max_line_width=p('max_line_width', 0.05).value,
             min_blob_area=p('min_blob_area', 0.002).value)
         self.stride = p('pixel_stride', 2).value       # 마스크 픽셀 솎기 (계산량)
@@ -165,11 +178,32 @@ class LaneGridNode(Node):
         # camera_calib_tf 가 보정을 TF 에 넣었으면 자체 보정은 0 (이중 보정 방지)
         self.tf_calib = False
         self.create_subscription(String, APPLIED_TOPIC, self.on_calib_applied, latched)
+        # 선언이 끝난 뒤 등록 (선언할 때는 불리지 않게)
+        self.add_on_set_parameters_callback(self.on_params)
         if p('autostart', True).value:
             self.trigger_configure()
             self.trigger_activate()
         else:
             self.get_logger().info('비활성으로 대기 (lane_drive 가 출발할 때 활성)')
+
+    def on_params(self, params):
+        """검출 파라미터를 실행 중에 바꿈 (DETECT_LIVE). 나머지 이름은 그대로 통과 (재시작해야 적용)."""
+        ch = {q.name: q.value for q in params if q.name in DETECT_LIVE}
+        if not ch:
+            return SetParametersResult(successful=True)
+        if 'yellow_h' in ch:
+            v = list(ch['yellow_h'])
+            if len(v) != 2 or v[0] > v[1]:
+                return SetParametersResult(successful=False, reason='yellow_h 는 [lo, hi] (lo ≤ hi)')
+            ch['yellow_h'] = (int(v[0]), int(v[1]))
+        bad = [k for k, v in ch.items() if k != 'yellow_h' and v < 0]
+        if bad:
+            return SetParametersResult(successful=False, reason=f'음수 안 됨: {bad}')
+        if 'tophat_scale' in ch and not 0.0 < ch['tophat_scale'] <= 1.0:
+            return SetParametersResult(successful=False, reason='tophat_scale 은 0 초과 1 이하')
+        self.dp = dataclasses.replace(self.dp, **ch)    # 통째로 바꿈 (process 는 프레임 시작 때 한 번 읽음)
+        self.get_logger().info('검출 파라미터 바꿈: ' + ', '.join(f'{k}={v}' for k, v in ch.items()))
+        return SetParametersResult(successful=True)
 
     def on_calib_applied(self, msg):
         a = parse_applied(msg.data)
@@ -387,9 +421,10 @@ class LaneGridNode(Node):
         if self.obst_pub is not None and depth_m is not None:
             self.publish_obstacles(color_msg.header.stamp, depth_m, R_bc, t_bc)
 
-        white, yellow = detect.color_masks(bgr, self.dp)
-        w_odom, w_n = self.mask_to_odom(white, depth_m, R_bc, t_bc, pose)
-        y_odom, _ = self.mask_to_odom(yellow, depth_m, R_bc, t_bc, pose)
+        dp = self.dp            # 한 프레임 안에서는 같은 값 (실행 중 파라미터 변경)
+        white, yellow = detect.color_masks(bgr, dp)
+        w_odom, w_n = self.mask_to_odom(white, depth_m, R_bc, t_bc, pose, dp)
+        y_odom, _ = self.mask_to_odom(yellow, depth_m, R_bc, t_bc, pose, dp)
 
         # 보이는 칸 (7.1)
         self.grid.recenter(pose[0], pose[1])
@@ -397,7 +432,7 @@ class LaneGridNode(Node):
         pb = ground.se2_inverse_apply(*pose, cc)
         pb = np.column_stack([pb, np.full(len(pb), self.z_floor)])
         vis = ground.visible_floor(pb, self.K, R_bc, t_bc, W, H, self.d_min, self.d_max,
-                                   margin=self.vis_margin, v_min=self.dp.roi_top_ratio * H,
+                                   margin=self.vis_margin, v_min=dp.roi_top_ratio * H,
                                    depth_img=depth_m, depth_tol=self.vis_depth_tol)
         self.grid.update(w_odom, vis.reshape(self.grid.n, self.grid.n))
 
@@ -424,7 +459,7 @@ class LaneGridNode(Node):
             self.get_logger().info(st)
             self.ms = self.ms[-20:]
 
-    def mask_to_odom(self, mask, depth_m, R_bc, t_bc, pose):
+    def mask_to_odom(self, mask, depth_m, R_bc, t_bc, pose, dp):
         """마스크 → (식 1) 바닥 투영 → 거리 범위 → (식 3) 높이 검사 → 모양 필터 → odom xy."""
         u, v = detect.mask_pixels(mask, self.stride)
         if len(u) == 0:
@@ -437,7 +472,7 @@ class LaneGridNode(Node):
                                      self.h_tol0, self.h_tol1)
         xy = pb[ok, :2]
         if len(xy):
-            xy = xy[detect.width_filter(xy, self.dp)]
+            xy = xy[detect.width_filter(xy, dp)]
         return (ground.se2_apply(*pose, xy) if len(xy) else np.zeros((0, 2))), len(xy)
 
     # ---------------- 발행 ----------------

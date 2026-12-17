@@ -14,6 +14,11 @@
     (밝은 테이프에 이어진 흐린 부분), 평균 top-hat 이 tophat_blob_min 이상일 때만 남긴다.
     바닥 점검구(금속 판) 테두리는 HSV 흰색이 없고 평균 top-hat 이 약 40, 테이프는 HSV 흰색을 품거나 약 48 이상
 
+검출 직후 면적 필터 (min_px_area > 0): 흰색 마스크를 open 한 바로 뒤, close 전에 8-연결 덩어리의 픽셀 수가
+  min_px_area 보다 적으면 지운다. close(영상) / 조감도 close 를 거치면 차선 옆 작은 덩어리(바닥 배선함 등)가
+  차선에 붙어 한 덩어리가 되어 width_filter 의 면적 기준으로는 못 거르기 때문. 픽셀 수라 먼 곳일수록 작게
+  잡히니, 먼 쪽 테이프 조각이 같이 빠지지 않는지 hsv_probe 로 보며 정한다.
+
 카메라 노출과 화이트밸런스는 고정해야 한다 (realsense 파라미터). 임계값은 D435 영상으로 다시 잰다.
 """
 from dataclasses import dataclass
@@ -42,6 +47,7 @@ class DetectParams:
     median_px: int = 5              # 줄인 영상 기준
     tophat_scale: float = 0.5
     tophat_blob_min: int = 0        # HSV 흰색이 없는 top-hat 덩어리의 평균 top-hat 하한 (0 이면 안 거름)
+    min_px_area: int = 0            # 검출 직후(open 뒤, close 전) 흰색 덩어리 최소 픽셀 수 (0 이면 끔)
     # 바닥 투영 뒤 모양 필터 (m)
     max_line_width: float = 0.05    # 이보다 굵은 덩어리는 버림 (테이프 2.4cm)
     min_blob_area: float = 0.002    # 이보다 작은 덩어리는 버림 (m², 예: 2.4cm x 8cm)
@@ -66,13 +72,25 @@ def color_masks(bgr, p: DetectParams):
     out = []
     ko = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (p.open_px, p.open_px))
     kc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (p.close_px, p.close_px))
-    for m in (white, yellow):
+    for k, m in enumerate((white, yellow)):
         m = m.astype(np.uint8) * 255
         m[:top] = 0
         m = cv2.morphologyEx(m, cv2.MORPH_OPEN, ko)
+        if k == 0 and p.min_px_area > 0:
+            m = drop_small_blobs(m, p.min_px_area)
         m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, kc)
         out.append(m)
     return out[0], out[1]
+
+
+def drop_small_blobs(m, min_px):
+    """8-연결 덩어리 중 픽셀 수가 min_px 이상인 것만 남긴 마스크 (uint8 0/255)."""
+    n, lab, st, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+    if n <= 1:
+        return m
+    keep = st[:, cv2.CC_STAT_AREA] >= min_px
+    keep[0] = False
+    return keep[lab].astype(np.uint8) * 255
 
 
 def tophat_white(ss, vv, p: DetectParams, strong=None):

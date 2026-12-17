@@ -9,7 +9,11 @@
 
 마우스 왼쪽 클릭: 그 점 주변 5x5 의 HSV 중앙값을 출력 (테이프, 바닥, 바닥 반사를 각각 찍어 볼 것)
 키: p = 지금 슬라이더 값을 lane_nav.yaml 형식으로 출력, space = 멈춤/재개, q / ESC = 종료
+슬라이더에 없는 검출 값(local_win, median_px, tophat_scale)은 yaml 값을 그대로 써서 노드와 같은 마스크를 보여 준다.
+오른쪽 화면: 초록 = 흰색, 빨강 = 노란색, 회색 = min_px_area 로 지워진 흰색 덩어리.
+정한 값은 실행 중인 노드에 바로 넣어 볼 수 있음: ros2 param set /lane_grid_node <이름> <값>
 """
+import dataclasses
 import os
 import threading
 
@@ -32,7 +36,9 @@ SLIDERS = [  # (이름, 기본값, 최댓값)
     ('yellow_s_min', 80, 255), ('yellow_v_min', 80, 255),
     ('roi_top_%', 0, 90), ('local_contrast', 15, 80),
     ('tophat_win', 61, 121), ('tophat_min', 30, 100), ('tophat_v_min', 140, 255),
+    ('tophat_blob_min', 45, 100), ('min_px_area', 0, 3000),
 ]
+FIXED = {'local_win': 61, 'median_px': 5, 'tophat_scale': 0.5}   # 슬라이더 없음, yaml 값으로 덮음
 
 
 def yaml_defaults(path):
@@ -43,8 +49,11 @@ def yaml_defaults(path):
     except (OSError, KeyError, TypeError, yaml.YAMLError):
         return {}
     keys = ('white_s_max', 'white_v_min', 'yellow_s_min', 'yellow_v_min', 'local_contrast',
-            'tophat_win', 'tophat_min', 'tophat_v_min')
+            'tophat_win', 'tophat_min', 'tophat_v_min', 'tophat_blob_min', 'min_px_area')
     out = {k: int(p[k]) for k in keys if k in p}
+    for k in FIXED:
+        if k in p:
+            out[k] = p[k]
     if 'yellow_h' in p:
         out['yellow_h_lo'], out['yellow_h_hi'] = (int(v) for v in p['yellow_h'])
     if 'roi_top_ratio' in p:
@@ -87,6 +96,8 @@ def main():
     start = yaml_defaults(node.params_file)
     node.get_logger().info(f'슬라이더 시작값: {node.params_file}' if start else
                            '슬라이더 시작값: 코드 기본값 (yaml 을 못 읽음)')
+    fixed = {k: start.get(k, v) for k, v in FIXED.items()}
+    node.get_logger().info(f'고정 값 (yaml): {fixed}')
     for name, val, mx in SLIDERS:
         cv2.createTrackbar(name, WIN, start.get(name, val), mx, lambda _: None)
     state = {'img': None, 'paused': False}
@@ -115,9 +126,15 @@ def main():
                 white_v_min=g['white_v_min'], yellow_h=(g['yellow_h_lo'], g['yellow_h_hi']),
                 yellow_s_min=g['yellow_s_min'], yellow_v_min=g['yellow_v_min'],
                 local_contrast=g['local_contrast'], tophat_win=g['tophat_win'],
-                tophat_min=g['tophat_min'], tophat_v_min=g['tophat_v_min'])
+                tophat_min=g['tophat_min'], tophat_v_min=g['tophat_v_min'],
+                tophat_blob_min=g['tophat_blob_min'], min_px_area=g['min_px_area'],
+                local_win=int(fixed['local_win']), median_px=int(fixed['median_px']),
+                tophat_scale=float(fixed['tophat_scale']))
             white, yellow = detect.color_masks(img, p)
             view = img.copy()
+            if p.min_px_area > 0:      # 면적 필터로 지워진 곳 (필터 끈 마스크 − 켠 마스크) = 회색
+                w_all, _ = detect.color_masks(img, dataclasses.replace(p, min_px_area=0))
+                view[(w_all > 0) & (white == 0)] = (128, 128, 128)
             view[white > 0] = (0, 255, 0)
             view[yellow > 0] = (0, 0, 255)
             top = int(img.shape[0] * p.roi_top_ratio)
@@ -137,6 +154,7 @@ def main():
             print(f"    local_contrast: {g['local_contrast']}")
             print(f"    tophat_win: {g['tophat_win']}\n    tophat_min: {g['tophat_min']}")
             print(f"    tophat_v_min: {g['tophat_v_min']}")
+            print(f"    tophat_blob_min: {g['tophat_blob_min']}\n    min_px_area: {g['min_px_area']}")
     cv2.destroyAllWindows()
     node.destroy_node()
     rclpy.try_shutdown()

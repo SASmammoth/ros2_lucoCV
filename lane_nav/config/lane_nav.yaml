@@ -24,6 +24,8 @@ lane_grid_node:
     z_floor: 0.0                    # base_front 는 바닥 높이
 
     # 검출 — D435 영상으로 다시 잴 것 (ros2 run lane_nav hsv_probe)
+    # 검출 값(HSV, top-hat, min_px_area, max_line_width, min_blob_area)은 실행 중에 바뀜:
+    #   ros2 param set /lane_grid_node white_v_min 200   (yaml 에는 저장 안 됨, 정한 값은 여기에 옮길 것)
     roi_top_ratio: 0.0              # 피치 45°: 화면 전체가 바닥 (지평선 없음). 명세 0.3 은 양쪽 선을 잘라 냄
     white_s_max: 60
     white_v_min: 180                # 2026-12-15 hsv_probe (D435, 자동 노출)
@@ -45,6 +47,9 @@ lane_grid_node:
     # HSV 흰색이 없는 top-hat 덩어리는 평균 top-hat 이 이 이상일 때만 (0 이면 안 거름).
     # 2026-12-16 bag: 바닥 점검구 테두리 36~41, 테이프만 있는 흐린 조각 대부분 43 이상. 로봇 실측 42 에서 점검구가 남아 45
     tophat_blob_min: 45
+    # 검출 직후(open 뒤, close 전) 흰색 덩어리 최소 픽셀 수 (848x480 기준, 0 이면 끔).
+    # 차선 옆 바닥 배선함 같은 작은 덩어리가 close 를 거쳐 차선에 붙기 전에 지움. hsv_probe 로 보며 정할 것
+    min_px_area: 0
     max_line_width: 0.05
     min_blob_area: 0.002
     pixel_stride: 2
