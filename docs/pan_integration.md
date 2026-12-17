@@ -55,6 +55,10 @@ ros2_control_node ─ controller_manager (100 Hz)       ▼
 - `controller`: 포트를 안 열고 `command_topic` (기본 `/pan_controller/commands`) 으로 보냄.
   `/joint_states` 는 안 냄 (broadcaster 가 냄). 같은 목표도 `resend_period`(1 s) 마다 다시 보냄
   (컨트롤러가 늦게 켜지거나 다시 켜질 때 대비).
+- 와치독 (`fallback_timeout`, 기본 0.5 s, 0 이면 끔): `/joint_states` 에 `camera_pan_joint` 가 그 시간 넘게 안 오면
+  (팔 하드웨어가 꺼지거나 ERROR 로 joint_state_broadcaster 가 팬을 못 낼 때) 마지막으로 받은 각도를 30 Hz 로 대신 발행
+  → 카메라 TF 가 끊기지 않음. broadcaster 가 다시 내면 바로 멈춤. 대신 낸 메시지는 `frame_id: pan_node_fallback`.
+  대신 내는 동안 팬 명령은 모터에 안 감 (각도는 모터가 마지막 목표를 잡고 있다고 보고 낸 값).
 - 끝날 때 0° 를 보내고 종료. 이를 위해 rclpy 의 SIGINT 처리를 끔 (`SignalHandlerOptions.NO`):
   Ctrl-C 뒤에도 ROS 가 살아 있어서 보낼 수 있음.
 
@@ -128,40 +132,24 @@ ROS_DOMAIN_ID 142 / localhost 만:
 - **joint_states 중복 금지**: `pan_dxl:=true` 일 때 pan_state_node, pan_node(backend:=dxl), lane_drive pan_fixed_publish 금지.
 - URDF `camera_pan_joint` limit 은 ±90° 로 넉넉함. 실제 제한은 어댑터(±43°) + 모터 Position Limit(±45°).
 
-## 7. 팔 담당 코드 수정 요청 (luco_arm_grasp arm_hardware 등, 2026-12-17)
+## 7. 팔 담당 코드 (luco_arm)
 
-### 문제 (로봇에서 확인)
-- 주행 단계에서 `arm_hardware` 가 LucoArmSystem 을 **unconfigured** 로 내림 (원래 이유: 주행 중 U2D2 를 팬이 쓰게).
-- `pan_dxl:=true` 면 팬도 LucoArmSystem 안이라 `camera_pan_joint` 가 /joint_states 에서 사라짐
-  → 헤드 카메라 TF 가 끊김 → lane_grid_node 가 `/lane_grid` 를 못 만듦 → LANE_DRIVE 실패.
-- 이제 팬은 ros2_control 안에서 포트를 같이 쓰므로, 주행 중에 하드웨어를 내릴 이유가 없음.
+### 7-1. 반영됨: `cb20df2` (2026-12-17)
+- 주행 단계에서 `arm_hardware` 가 LucoArmSystem 을 unconfigured 로 내리던 것을 없앰. 팔을 home 으로 접고
+  `arm_controller` / `gripper_controller` 만 끔 (하드웨어·토크·joint_state_broadcaster·pan_controller 는 그대로).
+  → 주행 중에도 팬과 `camera_pan_joint` 가 살아 있음.
 
-### 바꿀 것 (팬이 LucoArmSystem 에 있을 때만, 없으면 예전 그대로)
-판별 예: `/controller_manager/list_hardware_interfaces` 에 `camera_pan_joint/position` 이 있으면 팬이 들어간 것.
+### 7-2. 남은 요청: 하드웨어를 다시 켤 때 `pan_controller` 도 켜기
+통신 끊김이 `error_timeout_ms`(5 s) 를 넘거나 하드웨어가 inactive / unconfigured 가 됐다가 다시 active 가 되면
+`pan_controller` 는 꺼진 채로 남음 → 팬 명령이 안 먹음. 컨트롤러를 다시 켜는 두 곳에 추가:
+- `luco_arm_grasp/arm_hardware.py` `on_activate`: `set_controllers(activate=[JSB] + ARM_CONTROLLERS)`
+- `luco_arm_teleop/joy_teleop.py` `_reactivate` (✕ 복구): `activate_controllers = [joint_state_broadcaster, arm_controller, gripper_controller]`
 
-**팔 끄기 (주행 단계)** — `set_hardware_component_state` 를 부르지 않음
-1. `/controller_manager/switch_controller`: deactivate `[arm_controller, gripper_controller]`
-   (`joint_state_broadcaster`, `pan_controller` 는 그대로 둠).
-2. ID 1~6 토크만 끔: `/dynamixel_hardware_interface/set_dxl_data`
-   (`dynamixel_interfaces/srv/SetDataToDxl`, `id: <1..6>`, `item_name: "Torque Enable"`, `item_data: 0`).
-   - `set_dxl_torque` (SetBool) 는 **모든 모터(팬 포함)** 를 끄므로 쓰면 안 됨.
-   - set_dxl_data 는 다음 write 주기에 써짐 (응답 result 는 "버퍼에 넣었음" 뜻).
+**`pan_controller` 가 컨트롤러 목록에 있을 때만** 넣을 것 (`pan_dxl:=false` 면 없음).
+특히 `arm_hardware.set_controllers` 는 목록에 없는 컨트롤러를 timeout(20 s) 동안 기다리다 실패함.
 
-**팔 켜기 (팔 단계)**
-1. `switch_controller`: activate `[arm_controller, gripper_controller]` 먼저.
-   JTC 는 켜질 때 지금 위치를 유지 목표로 잡으므로, 토크가 꺼져 처진 자세에서 튀지 않음.
-2. 그 다음 ID 1~6 `Torque Enable` = 1.
-   (순서를 바꾸면 토크가 켜지는 순간 예전 Goal Position 으로 움직일 수 있음.)
-3. 그리퍼(Mode 5)는 재부팅된 게 아니면 Goal Current 가 그대로 남아 있음.
-
-**복구 (joy_teleop ✕ 등) / 하드웨어 재활성화 코드**
-- 컨트롤러를 다시 켜는 목록에 `pan_controller` 추가 (`joint_state_broadcaster`, `arm_controller`,
-  `gripper_controller`, `pan_controller`). 통신 끊김으로 하드웨어가 ERROR 가 되면 팬도 같이 멈추기 때문.
-- "꺼 둔 동안 ✕ 로 다시 켜지 않음" 판단은 위의 토크 끄기 상태 기준으로 바꿀 것 (하드웨어는 계속 active).
-
-### 확인 방법
-- 주행 단계에서: `ros2 control list_hardware_components` → LucoArmSystem **active**,
-  `ros2 topic echo /joint_states --once --field name` 에 `camera_pan_joint` 가 있음,
-  `ros2 run tf2_ros tf2_echo base_link head_camera_optical_frame` 이 값을 냄, 팔은 손으로 움직여짐(토크 꺼짐).
-- 팔 단계로 돌아올 때 팔이 튀지 않고 지금 자세에서 버팀.
-- 참고: 드라이버의 `dxl_state` 토픽 torque_state 는 set_dxl_data 로 바꾼 토크를 반영 못 할 수 있음.
+### 7-3. 참고: 주기 초과 (로봇 로그, 2026-12-17)
+모터 6 → 7 개에서 한 번 읽는 데 약 8.5 → 9.7~10 ms (100 Hz 주기 10 ms 를 거의 다 씀).
+controller_manager 주기 초과: 팬 없음 0.02~0.2 회/s, 팬 있음 0.27~0.88 회/s. 통신 실패 최대 지속은 100 ms 로
+`error_timeout_ms` 5 s 와는 멂. 줄이는 방법 후보: update_rate 50 Hz / LucoArmSystem `is_async="true"` /
+Return Delay 낮추기 (모두 실물 시험 필요, 아직 안 함).

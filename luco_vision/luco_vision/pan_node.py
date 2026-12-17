@@ -15,6 +15,10 @@ backend (모터를 어떻게 움직이나)
                포트를 열지 않고 목표를 command_topic(pan_controller, Float64MultiArray)으로 보냄.
                joint_states 는 joint_state_broadcaster 가 내므로 여기서는 내지 않음.
                속도는 모터 Profile Velocity(xacro)가 정함 (max_speed_deg 는 안 씀).
+               와치독: /joint_states 에 camera_pan_joint 가 fallback_timeout 초 넘게 안 오면
+               (팔 하드웨어가 꺼지거나 ERROR 가 나서 joint_state_broadcaster 가 팬을 못 낼 때)
+               마지막으로 받은 팬 각도를 대신 발행해 카메라 TF 가 끊기지 않게 함.
+               broadcaster 가 다시 내기 시작하면 바로 멈춤. 대신 낸 메시지는 frame_id 로 구분.
   mock       : 모터 없이 흉내 (노트북 시험). mock:=true 도 같음.
 
 사용 예:
@@ -46,6 +50,7 @@ ADDR_PROFILE_VELOCITY = 112
 ADDR_GOAL_POSITION = 116
 ADDR_PRESENT_POSITION = 132
 RPM_PER_UNIT = 0.229                    # 프로파일 속도 단위
+FALLBACK_FRAME_ID = 'pan_node_fallback'  # controller 와치독이 대신 낸 joint_states 표시
 TICKS = 4096
 
 
@@ -144,6 +149,8 @@ class PanNode(Node):
         command_topic = p('command_topic', '/pan_controller/commands').value
         self.resend = p('resend_period', 1.0).value      # controller: 같은 목표도 이 주기(초)로 다시 보냄
         target_topic = p('target_topic', '/pan/target').value
+        # controller 와치독 (위 설명). 0 이하면 끔
+        self.fallback_timeout = p('fallback_timeout', 0.5).value
 
         self.lo, self.hi = -(limit - margin), limit - margin
         speed_tick_s = self.max_speed / 360.0 * TICKS
@@ -166,8 +173,15 @@ class PanNode(Node):
         self.sent = None
         self.sent_t = 0.0
         self.pub = None
-        if self.motor is not None:
+        if self.motor is not None or self.fallback_timeout > 0:
             self.pub = self.create_publisher(JointState, 'joint_states', 10)
+        # controller 와치독 상태
+        self.start_t = time.monotonic()
+        self.js_t = None                # 마지막으로 broadcaster 의 camera_pan_joint 를 받은 시각
+        self.js_angle = 0.0             # 그때 각도 (처음 받기 전에는 0 = 시작할 때 보내는 목표)
+        self.fallback_on = False
+        if self.cmd_pub is not None and self.fallback_timeout > 0:
+            self.create_subscription(JointState, 'joint_states', self.on_joint_states, 10)
         self.create_subscription(Float64, target_topic, self.on_target, 10)
         self.create_timer(1.0 / rate, self.tick)
         out = command_topic if self.cmd_pub else f'모터 ({self.backend}), 최대 {self.max_speed:.0f}°/s'
@@ -201,6 +215,37 @@ class PanNode(Node):
             self.target = min(max(msg.data, self.lo), self.hi)
             self.target_t = time.monotonic()
 
+    def on_joint_states(self, msg):
+        """controller 와치독: broadcaster 가 낸 camera_pan_joint 각도와 시각을 기억 (자기가 낸 것은 무시)."""
+        if msg.header.frame_id == FALLBACK_FRAME_ID or self.joint not in msg.name:
+            return
+        i = msg.name.index(self.joint)
+        if i < len(msg.position) and math.isfinite(msg.position[i]):
+            self.js_angle = msg.position[i]
+            self.js_t = time.monotonic()
+            if self.fallback_on:
+                self.fallback_on = False
+                self.get_logger().info(f'{self.joint}: joint_state_broadcaster 가 다시 냄 → 대신 발행 멈춤')
+
+    def watchdog(self, now):
+        """controller 와치독: camera_pan_joint 가 끊겼으면 마지막 각도를 대신 발행."""
+        if self.fallback_timeout <= 0:
+            return
+        last = self.js_t if self.js_t is not None else self.start_t
+        if now - last <= self.fallback_timeout:
+            return
+        if not self.fallback_on:
+            self.fallback_on = True
+            self.get_logger().warn(
+                f'{self.joint}: /joint_states 에 {now - last:.1f}s 동안 없음 (팔 하드웨어 꺼짐 / ERROR?) '
+                f'→ 마지막 각도 {math.degrees(self.js_angle):.1f}° 를 대신 발행 (팬 명령은 안 먹을 수 있음)')
+        msg = JointState()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = FALLBACK_FRAME_ID
+        msg.name = [self.joint]
+        msg.position = [self.js_angle]
+        self.pub.publish(msg)
+
     def tick(self):
         now = time.monotonic()
         goal = self.target if now - self.target_t < self.target_timeout else 0.0
@@ -210,6 +255,7 @@ class PanNode(Node):
                     or now - self.sent_t >= self.resend):
                 self.cmd_pub.publish(Float64MultiArray(data=[goal]))
                 self.sent, self.sent_t = goal, now
+            self.watchdog(now)
             return
         if self.sent is None or abs(goal - self.sent) > self.deadband:
             self.motor.write(rad_to_tick(goal, self.zero_tick, self.direction))
