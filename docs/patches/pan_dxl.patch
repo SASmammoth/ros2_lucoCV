@@ -26,41 +26,23 @@ diff -ruN a/luco_bringup/config/arm_controllers.yaml b/luco_bringup/config/arm_c
 이진 파일 a/luco_bringup/launch/__pycache__/luco.launch.cpython-312.pyc와(과) b/luco_bringup/launch/__pycache__/luco.launch.cpython-312.pyc이(가) 다릅니다
 diff -ruN a/luco_bringup/launch/luco.launch.py b/luco_bringup/launch/luco.launch.py
 --- a/luco_bringup/launch/luco.launch.py	2026-12-17 13:21:48.967090805 +0900
-+++ b/luco_bringup/launch/luco.launch.py	2026-12-17 13:23:20.943876099 +0900
-@@ -42,12 +42,17 @@
-     with_cameras = LaunchConfiguration("with_cameras")
-     with_lane = LaunchConfiguration("with_lane")
-     lane_pan = LaunchConfiguration("lane_pan")
--    # 차선 주행이 팬을 직접 돌릴 때(lane_pan:=node)는 LucoPanFixed 를 빼야 /joint_states 의 팬 값이 둘이 안 됨
--    pan_fixed = PythonExpression(["'false' if ('", with_lane, "' == 'true' and '", lane_pan,
--                                  "' == 'node') else '", LaunchConfiguration("pan_fixed"), "'"])
-+    with_arm = LaunchConfiguration("with_arm")
-+    # 팬을 팔 ros2_control(LucoArmSystem)에 넣음: 같은 U2D2 라 팔이 켜져 있을 때만 (mock 팔이면 팬도 mock)
-+    pan_arm = PythonExpression(["'true' if ('", LaunchConfiguration("pan_dxl"), "' == 'true' and '",
-+                                with_arm, "' == 'true') else 'false'"])
-+    # 차선 주행이 팬을 직접 돌릴 때(lane_pan:=node)와 팬이 팔 시스템에 들어갈 때는 LucoPanFixed 를 빼야
-+    # /joint_states 의 팬 값이 둘이 안 됨
-+    pan_fixed = PythonExpression(["'false' if ('", pan_arm, "' == 'true' or ('", with_lane,
-+                                  "' == 'true' and '", lane_pan, "' == 'node')) else '",
-+                                  LaunchConfiguration("pan_fixed"), "'"])
-     # 차선 주행이 헤드(깊이 포함) + 손목 카메라를 띄우므로 그때는 이 bringup 의 카메라를 안 띄움
-     team_cameras = PythonExpression(["'", with_cameras, "' == 'true' and '", with_lane, "' != 'true'"])
--    with_arm = LaunchConfiguration("with_arm")
-     with_box = LaunchConfiguration("with_box")
-     # box_pose 는 openvino 가 있는 venv 의 python 으로 실행 (없으면 시스템 python)
-     box_python = os.path.expanduser("~/venvs/vision/bin/python")
-@@ -64,6 +69,7 @@
++++ b/luco_bringup/launch/luco.launch.py	2026-12-17 13:46:00.010997748 +0900
+@@ -64,6 +64,7 @@
          " use_mock_arm:=", LaunchConfiguration("use_mock_arm"),
          " dxl_port_name:=", LaunchConfiguration("arm_port"),
          " pan_fixed:=", pan_fixed,
-+        " with_pan:=", pan_arm,
++        " with_pan:=", LaunchConfiguration("pan_dxl"),
      ]), value_type=str)
      controllers = PathJoinSubstitution([pkg, "config", "controllers.yaml"])
      arm_controllers = PathJoinSubstitution([pkg, "config", "arm_controllers.yaml"])
-@@ -73,6 +79,12 @@
+@@ -73,6 +74,16 @@
          arguments=["arm_controller", "gripper_controller"],
          condition=IfCondition(with_arm),
      )
++    # 카메라 팬을 팔 ros2_control(LucoArmSystem)에 넣음 (pan_dxl:=true): 같은 U2D2 라 팔이 켜져 있을 때만
++    # (mock 팔이면 팬도 mock). LucoPanFixed 를 빼는 것은 luco.ros2_control.xacro 가 함
++    pan_arm = PythonExpression(["'true' if ('", LaunchConfiguration("pan_dxl"), "' == 'true' and '",
++                                LaunchConfiguration("with_arm"), "' == 'true') else 'false'"])
 +    pan_spawner = Node(
 +        package="controller_manager",
 +        executable="spawner",
@@ -70,7 +52,7 @@ diff -ruN a/luco_bringup/launch/luco.launch.py b/luco_bringup/launch/luco.launch
  
      return LaunchDescription([
          DeclareLaunchArgument("use_mock", default_value="false",
-@@ -110,6 +122,11 @@
+@@ -110,6 +121,11 @@
                                description="true면 카메라 팬을 0도로 보고 camera_pan_joint = 0 을 발행 (LucoPanFixed). "
                                            "false면 안 냄 -> lucoCV pan_node / pan_state_node 가 팬 각도를 냄 "
                                            "(같은 U2D2 라 with_arm:=false 또는 use_mock_arm:=true 일 때만)"),
@@ -82,7 +64,7 @@ diff -ruN a/luco_bringup/launch/luco.launch.py b/luco_bringup/launch/luco.launch
          DeclareLaunchArgument("with_lane", default_value="true",
                                description="true면 2D 차선 주행(lucoCV lane_nav)을 대기 상태로 같이 실행. "
                                            "태스크 플래너가 /lane_drive/start 로 출발. "
-@@ -150,6 +167,16 @@
+@@ -150,6 +166,16 @@
              arguments=["joint_state_broadcaster", "diff_drive_controller"],
          ),
          arm_spawner,
@@ -101,17 +83,28 @@ diff -ruN a/luco_bringup/launch/luco.launch.py b/luco_bringup/launch/luco.launch
              condition=IfCondition(AndSubstitution(with_arm, LaunchConfiguration("go_home"))),
 diff -ruN a/luco_description/ros2_control/luco.ros2_control.xacro b/luco_description/ros2_control/luco.ros2_control.xacro
 --- a/luco_description/ros2_control/luco.ros2_control.xacro	2026-12-17 13:21:48.972917982 +0900
-+++ b/luco_description/ros2_control/luco.ros2_control.xacro	2026-12-17 13:23:20.943632290 +0900
-@@ -9,7 +9,8 @@
++++ b/luco_description/ros2_control/luco.ros2_control.xacro	2026-12-17 13:46:00.011112533 +0900
+@@ -9,6 +9,11 @@
    <!-- true 면 아래 LucoPanFixed 가 camera_pan_joint = 0 을 냄 (기본, 예전과 같음).
         false 면 안 넣음 -> 팬 각도는 다른 노드(lucoCV pan_node / pan_state_node)가 /joint_states 로 내야 카메라 TF 가 이어짐 -->
    <xacro:arg name="pan_fixed" default="true"/>
--
-+  <!-- with_pan (luco_arm.ros2_control.xacro 에서 선언): true 면 팬이 LucoArmSystem 에 들어감.
-+       그때는 pan_fixed 가 false 여야 함 (luco.launch.py 가 맞춰 줌) -->
++  <!-- true 면 카메라 팬(ID 0)을 LucoArmSystem 에 넣음 (luco_arm.ros2_control.xacro, with_arm:=true 일 때만).
++       그때는 아래 LucoPanFixed 를 pan_fixed 와 상관없이 뺌 (/joint_states 의 팬 값이 둘이 안 되게) -->
++  <xacro:arg name="with_pan" default="false"/>
++  <xacro:property name="pan_in_arm"
++                  value="${'$(arg with_arm)'.lower() == 'true' and '$(arg with_pan)'.lower() == 'true'}"/>
+ 
    <!-- 한쪽 앞/뒤 바퀴는 체인(1:1)으로 묶여 있어 같은 속도로 돔.
         모터가 직접 구동하는 건 front_left/front_right_wheel_joint 두 개뿐이고,
-        뒷바퀴(back_*)는 urdf/luco_description.urdf.xacro 에서 앞바퀴를 mimic 해서 표시만 함 -->
+@@ -72,7 +77,7 @@
+   <!-- 카메라 팬(다이나믹셀 ID 0): 0도로 맞춰 두고 읽지 않음. U2D2 를 팔 드라이버만 쓰게 하려고 (2026-12-15).
+        상태만 있는 가짜 하드웨어라 실물/mock 모두 joint_state_broadcaster 가 camera_pan_joint = 0 을 발행 -> 카메라 TF 가 이어짐.
+        팬을 다른 각도에 고정하면 initial_value 를 바꿀 것 (rad). pan_state_node 를 같이 켜면 /joint_states 에 값이 둘이 됨 -->
+-  <xacro:if value="$(arg pan_fixed)">
++  <xacro:if value="${'$(arg pan_fixed)'.lower() == 'true' and not pan_in_arm}">
+     <ros2_control name="LucoPanFixed" type="system">
+       <hardware>
+         <plugin>mock_components/GenericSystem</plugin>
 diff -ruN a/luco_description/ros2_control/luco_arm.ros2_control.xacro b/luco_description/ros2_control/luco_arm.ros2_control.xacro
 --- a/luco_description/ros2_control/luco_arm.ros2_control.xacro	2026-12-17 13:21:48.972988656 +0900
 +++ b/luco_description/ros2_control/luco_arm.ros2_control.xacro	2026-12-17 13:23:20.943542021 +0900

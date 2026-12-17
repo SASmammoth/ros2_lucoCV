@@ -40,13 +40,14 @@ ros2_control_node ─ controller_manager (100 Hz)       ▼
   pan_node 의 `direction=-1` 과 같음). 0 rad = raw 2048 = pan_node `zero_tick`.
 
 ### 3-2. `luco_description/ros2_control/luco.ros2_control.xacro`
-- 주석만 (`with_pan` 일 때 `pan_fixed` 는 false 여야 함 — launch 가 맞춰 줌).
+- 인자 `with_pan` 선언. `with_arm` 과 `with_pan` 이 둘 다 true 면 `LucoPanFixed` 를 `pan_fixed` 와 상관없이 뺌
+  (/joint_states 의 팬 값이 둘이 안 되게). launch 의 `pan_fixed` 계산 블록은 건드리지 않음.
 
 ### 3-3. `luco_bringup`
 - `config/arm_controllers.yaml`: `pan_controller` (JointGroupPositionController, `camera_pan_joint`).
 - `launch/luco.launch.py`: 인자 **`pan_dxl`** (기본 false).
+  - xacro 에 `with_pan:=<pan_dxl>` 을 넘김 (LucoPanFixed 를 빼는 것은 3-2 의 xacro 가 함).
   - `pan_dxl:=true` 이고 `with_arm:=true` 일 때만 적용 (팔 mock 이면 팬도 mock).
-  - xacro 에 `with_pan:=true`, `pan_fixed` 는 자동으로 false (LucoPanFixed 빠짐).
   - `pan_controller` spawner + `pan_node` (`backend:=controller`, `target_topic:=/lane/pan_target`) 실행.
 
 ### 3-4. `luco_vision/pan_node.py`
@@ -71,6 +72,9 @@ ros2_control_node ─ controller_manager (100 Hz)       ▼
 patch 는 `ref/team_code/src` (2026-12-15 스냅샷) + `pan_fixed` → `with_lane` → `with_box` → `lane_calib_tf` patch 를
 차례로 올린 상태 기준. luco_description 은 2026-12-16 사본 기준. 로봇 쪽이 그 뒤로 바뀌었으면 hunk 가 안 맞을 수 있음
 (`--dry-run` 으로 먼저 확인).
+
+2026-12-17 로봇 dry-run 에서 luco.launch.py 의 첫 hunk(앞부분 `pan_fixed = PythonExpression(...)` 블록)가
+안 맞았음 → 그 블록을 건드리지 않게 patch 를 다시 만듦 (LucoPanFixed 빼기를 xacro 로 옮김).
 
 patch 는 lucoCV 저장소의 `docs/patches/pan_dxl.patch` 라서 pull 하면 같이 받음 (pan_node 변경도 같이):
 ```bash
