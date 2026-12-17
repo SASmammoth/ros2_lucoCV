@@ -2,15 +2,26 @@
 카메라 팬(요) 모터 제어 + 각도 발행 (pan_state_node 의 읽기 + 목표 각도 쓰기).
 
 - 목표: target_topic (std_msgs/Float64, rad, URDF camera_pan_joint 기준: 위에서 볼 때 시계 방향 +)
-- 발행: joint_states (camera_pan_joint 실제 각도) → robot_state_publisher 가 카메라 TF 갱신
-- 기계 제한 ±45° (가운데 기준). limit_deg − margin_deg 안으로 자르고, 모터에 저장된 위치 한계로도 자름.
+- 기계 제한 ±45° (가운데 기준). limit_deg − margin_deg 안으로 자름.
 - 목표가 target_timeout 초 동안 안 오면 가운데(0)로 돌아감.
-- 모터가 위치 제어 모드(3)가 아니면 바꾸지 않고 멈춤 (카메라를 받친 뒤 dxl_tilt.py 등으로 바꿀 것).
-- U2D2 포트는 한 프로그램만 쓸 수 있음: pan_state_node, dxl_tilt.py 와 동시에 실행하지 말 것.
+
+backend (모터를 어떻게 움직이나)
+  dxl        : U2D2 를 직접 열어 모터(ID 0)를 돌리고, 실제 각도를 joint_states 로 발행
+               → robot_state_publisher 가 카메라 TF 갱신. 모터에 저장된 위치 한계로도 자름.
+               모터가 위치 제어 모드(3)가 아니면 바꾸지 않고 멈춤 (카메라를 받친 뒤 dxl_tilt.py 등으로 바꿀 것).
+               U2D2 포트는 한 프로그램만 쓸 수 있음: 팔 드라이버(bringup), pan_state_node, dxl_tilt.py 와
+               동시에 실행하지 말 것.
+  controller : 팬이 팔 ros2_control(LucoArmSystem)에 들어가 있을 때 (bringup pan_dxl:=true).
+               포트를 열지 않고 목표를 command_topic(pan_controller, Float64MultiArray)으로 보냄.
+               joint_states 는 joint_state_broadcaster 가 내므로 여기서는 내지 않음.
+               속도는 모터 Profile Velocity(xacro)가 정함 (max_speed_deg 는 안 씀).
+  mock       : 모터 없이 흉내 (노트북 시험). mock:=true 도 같음.
 
 사용 예:
     ros2 run luco_vision pan_node
     ros2 run luco_vision pan_node --ros-args -p target_topic:=/lane/pan_target
+    ros2 run luco_vision pan_node --ros-args -p backend:=controller \
+        -p target_topic:=/lane/pan_target
     ros2 run luco_vision pan_node --ros-args -p mock:=true      # 모터 없이 시험 (노트북)
 """
 import math
@@ -18,9 +29,10 @@ import time
 
 import rclpy
 from rclpy.executors import ExternalShutdownException
+from rclpy.signals import SignalHandlerOptions
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Float64
+from std_msgs.msg import Float64, Float64MultiArray
 
 
 # pan_state_node 와 같은 값 (그 모듈은 dynamixel_sdk 를 바로 import 해서 mock 시험이 안 되므로 따로 둠)
@@ -126,27 +138,42 @@ class PanNode(Node):
         self.max_speed = p('max_speed_deg', 60.0).value    # deg/s
         self.target_timeout = p('target_timeout', 1.0).value
         self.deadband = math.radians(p('deadband_deg', 0.3).value)   # 이보다 작게 바뀌면 안 씀
-        mock = p('mock', False).value
+        self.backend = p('backend', 'dxl').value       # dxl / controller / mock (위 설명)
+        if p('mock', False).value:
+            self.backend = 'mock'
+        command_topic = p('command_topic', '/pan_controller/commands').value
+        self.resend = p('resend_period', 1.0).value      # controller: 같은 목표도 이 주기(초)로 다시 보냄
         target_topic = p('target_topic', '/pan/target').value
 
         self.lo, self.hi = -(limit - margin), limit - margin
         speed_tick_s = self.max_speed / 360.0 * TICKS
-        if mock:
+        self.motor = None
+        self.cmd_pub = None
+        if self.backend == 'controller':
+            # 컨트롤러가 아직 안 켜졌거나 다시 켜지면 첫 명령을 놓치므로 resend_period 마다 다시 보냄
+            self.cmd_pub = self.create_publisher(Float64MultiArray, command_topic, 10)
+        elif self.backend == 'mock':
             self.motor = MockMotor(self.zero_tick, speed_tick_s)
             self.get_logger().warn('mock 모드: 모터 없이 흉내만 냄')
-        else:
+        elif self.backend == 'dxl':
             self.motor = DxlMotor(self, port_name, baud, dxl_id)
             self.setup_motor()
+        else:
+            raise SystemExit(f'backend 는 dxl / controller / mock 중 하나 (지금 {self.backend})')
 
         self.target = 0.0
         self.target_t = 0.0
         self.sent = None
-        self.pub = self.create_publisher(JointState, 'joint_states', 10)
+        self.sent_t = 0.0
+        self.pub = None
+        if self.motor is not None:
+            self.pub = self.create_publisher(JointState, 'joint_states', 10)
         self.create_subscription(Float64, target_topic, self.on_target, 10)
         self.create_timer(1.0 / rate, self.tick)
+        out = command_topic if self.cmd_pub else f'모터 ({self.backend}), 최대 {self.max_speed:.0f}°/s'
         self.get_logger().info(
-            f'{self.joint}: 목표 {target_topic}, 범위 ±{math.degrees(self.hi):.0f}°, '
-            f'최대 {self.max_speed:.0f}°/s, zero_tick={self.zero_tick}')
+            f'{self.joint}: 목표 {target_topic} → {out}, 범위 ±{math.degrees(self.hi):.0f}°, '
+            f'zero_tick={self.zero_tick}')
 
     def setup_motor(self):
         m = self.motor
@@ -175,7 +202,15 @@ class PanNode(Node):
             self.target_t = time.monotonic()
 
     def tick(self):
-        goal = self.target if time.monotonic() - self.target_t < self.target_timeout else 0.0
+        now = time.monotonic()
+        goal = self.target if now - self.target_t < self.target_timeout else 0.0
+        if self.cmd_pub is not None:
+            # controller: 명령만 보냄. 실제 각도(joint_states)는 joint_state_broadcaster 가 냄
+            if (self.sent is None or abs(goal - self.sent) > self.deadband
+                    or now - self.sent_t >= self.resend):
+                self.cmd_pub.publish(Float64MultiArray(data=[goal]))
+                self.sent, self.sent_t = goal, now
+            return
         if self.sent is None or abs(goal - self.sent) > self.deadband:
             self.motor.write(rad_to_tick(goal, self.zero_tick, self.direction))
             self.sent = goal
@@ -190,6 +225,17 @@ class PanNode(Node):
 
     def shutdown(self):
         """끝날 때 가운데로 (토크는 유지: 카메라가 처지지 않게)."""
+        if self.cmd_pub is not None:
+            # controller: 컨트롤러는 마지막 명령을 계속 유지하므로 가운데(0)를 보내고 끝냄.
+            # main 이 rclpy 의 SIGINT 처리를 끄므로 Ctrl-C 뒤에도 ROS 가 살아 있어 보낼 수 있음.
+            # SIGKILL 등으로 죽으면 못 보냄 (그때는 마지막 각도에 멈춰 있음)
+            try:
+                for _ in range(3):
+                    self.cmd_pub.publish(Float64MultiArray(data=[0.0]))
+                    time.sleep(0.05)
+            except Exception:  # noqa: BLE001 (ROS 가 이미 내려갔으면 무시)
+                pass
+            return
         self.motor.write(rad_to_tick(0.0, self.zero_tick, self.direction))
         if isinstance(self.motor, DxlMotor):
             time.sleep(0.5)
@@ -198,7 +244,9 @@ class PanNode(Node):
 
 def main(args=None):
     """노드 실행."""
-    rclpy.init(args=args)
+    # rclpy 의 SIGINT 처리를 끔: Ctrl-C 가 KeyboardInterrupt 로 오고 ROS 는 살아 있어서
+    # shutdown() 에서 가운데(0) 명령을 보낼 수 있음 (controller backend)
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     node = None
     try:
         node = PanNode()
