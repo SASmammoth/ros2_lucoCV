@@ -151,5 +151,4 @@ ROS_DOMAIN_ID 142 / localhost 만:
 ### 7-3. 참고: 주기 초과 (로봇 로그, 2026-12-17)
 모터 6 → 7 개에서 한 번 읽는 데 약 8.5 → 9.7~10 ms (100 Hz 주기 10 ms 를 거의 다 씀).
 controller_manager 주기 초과: 팬 없음 0.02~0.2 회/s, 팬 있음 0.27~0.88 회/s. 통신 실패 최대 지속은 100 ms 로
-`error_timeout_ms` 5 s 와는 멂. 줄이는 방법 후보: update_rate 50 Hz / LucoArmSystem `is_async="true"` /
-Return Delay 낮추기 (모두 실물 시험 필요, 아직 안 함).
+`error_timeout_ms` 5 s 와는 멂. **제어 주기(update_rate 100 Hz, rw_rate, is_async)는 바꾸지 않음** (2026-12-17 결정).
