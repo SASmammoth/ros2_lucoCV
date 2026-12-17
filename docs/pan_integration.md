@@ -45,7 +45,7 @@ ros2_control_node ─ controller_manager (100 Hz)       ▼
 
 ### 3-3. `luco_bringup`
 - `config/arm_controllers.yaml`: `pan_controller` (JointGroupPositionController, `camera_pan_joint`).
-- `launch/luco.launch.py`: 인자 **`pan_dxl`** (기본 false).
+- `launch/luco.launch.py`: 인자 **`pan_dxl`** (기본 true, 2026-12-17 로봇 첫 실행 뒤 바꿈. false 면 예전처럼 0° 고정).
   - xacro 에 `with_pan:=<pan_dxl>` 을 넘김 (LucoPanFixed 를 빼는 것은 3-2 의 xacro 가 함).
   - `pan_dxl:=true` 이고 `with_arm:=true` 일 때만 적용 (팔 mock 이면 팬도 mock).
   - `pan_controller` spawner + `pan_node` (`backend:=controller`, `target_topic:=/lane/pan_target`) 실행.
@@ -86,6 +86,13 @@ cd ~/luco_ws && colcon build --symlink-install --packages-select luco_descriptio
 ```
 되돌리기: `cd ~/luco_ws/src && patch -p1 -R < lucoCV/docs/patches/pan_dxl.patch`
 
+기본값이 false 이던 예전 patch 를 이미 적용한 로봇은 다시 적용하지 말고 그 한 줄만 바꿈:
+```bash
+sed -i 's/DeclareLaunchArgument("pan_dxl", default_value="false"/DeclareLaunchArgument("pan_dxl", default_value="true"/' \
+    ~/luco_ws/src/luco_bringup/launch/luco.launch.py
+```
+(이 경우 `patch -R` 로 되돌리려면 먼저 이 줄을 false 로 되돌릴 것.)
+
 ### 4-2. 먼저 확인 (bringup 끈 상태)
 1. `python dxl_scan.py --port /dev/mani_luco` (luco_vision/tools): ID 0 이 MX-64(2.0)인지, ID 0~6 이 1 Mbps 에서
    다 보이는지. MX-64 가 아니면 xacro 의 모델 파일(`mx_64.model`)이 맞지 않으니 알려 줄 것.
@@ -114,6 +121,9 @@ ROS_DOMAIN_ID 142 / localhost 만:
   ✕ 복구도 같이 됨.
 - **토크**: `disable_torque_at_init=true` 라 시작할 때 팬도 토크가 잠깐 꺼졌다가 "목표 = 현재" 로 맞춘 뒤 켜짐.
 - **버스 시간**: 모터 6 → 7. 100 Hz 안에 들어가야 함. Read Fail 이 늘면 먼저 전원 쪽을 볼 것 (12-15 경험).
+- **팔 복구 / 하드웨어 재활성화**: 팀 코드가 LucoArmSystem 을 inactive → active 로 돌린 뒤 컨트롤러를 다시 켤 때
+  `arm_controller`, `gripper_controller` 만 켜면 `pan_controller` 는 꺼진 채로 남음 (12-15 스냅샷의
+  joy_teleop recover 가 이 목록). 그 코드의 activate 목록에 `pan_controller` 를 넣어야 함.
 - **어댑터가 죽으면** (SIGKILL 등) 팬은 마지막 각도에 멈춰 있음 (컨트롤러가 마지막 명령을 유지).
 - **joint_states 중복 금지**: `pan_dxl:=true` 일 때 pan_state_node, pan_node(backend:=dxl), lane_drive pan_fixed_publish 금지.
 - URDF `camera_pan_joint` limit 은 ±90° 로 넉넉함. 실제 제한은 어댑터(±43°) + 모터 Position Limit(±45°).

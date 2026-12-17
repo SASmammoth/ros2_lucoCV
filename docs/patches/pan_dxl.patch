@@ -26,7 +26,7 @@ diff -ruN a/luco_bringup/config/arm_controllers.yaml b/luco_bringup/config/arm_c
 이진 파일 a/luco_bringup/launch/__pycache__/luco.launch.cpython-312.pyc와(과) b/luco_bringup/launch/__pycache__/luco.launch.cpython-312.pyc이(가) 다릅니다
 diff -ruN a/luco_bringup/launch/luco.launch.py b/luco_bringup/launch/luco.launch.py
 --- a/luco_bringup/launch/luco.launch.py	2026-12-17 13:21:48.967090805 +0900
-+++ b/luco_bringup/launch/luco.launch.py	2026-12-17 13:46:00.010997748 +0900
++++ b/luco_bringup/launch/luco.launch.py	2026-12-17 14:02:06.935645104 +0900
 @@ -64,6 +64,7 @@
          " use_mock_arm:=", LaunchConfiguration("use_mock_arm"),
          " dxl_port_name:=", LaunchConfiguration("arm_port"),
@@ -52,19 +52,20 @@ diff -ruN a/luco_bringup/launch/luco.launch.py b/luco_bringup/launch/luco.launch
  
      return LaunchDescription([
          DeclareLaunchArgument("use_mock", default_value="false",
-@@ -110,6 +121,11 @@
+@@ -110,6 +121,12 @@
                                description="true면 카메라 팬을 0도로 보고 camera_pan_joint = 0 을 발행 (LucoPanFixed). "
                                            "false면 안 냄 -> lucoCV pan_node / pan_state_node 가 팬 각도를 냄 "
                                            "(같은 U2D2 라 with_arm:=false 또는 use_mock_arm:=true 일 때만)"),
-+        DeclareLaunchArgument("pan_dxl", default_value="false",
++        DeclareLaunchArgument("pan_dxl", default_value="true",
 +                              description="true면 카메라 팬(ID 0)을 팔과 같은 ros2_control(LucoArmSystem)에 넣어 "
-+                                          "팔과 같이 씀 (with_arm:=true 일 때만). pan_controller + "
++                                          "팔과 같이 씀 (with_arm:=true 일 때만). false 면 예전처럼 LucoPanFixed(0도). "
++                                          "pan_controller + "
 +                                          "lucoCV pan_node(backend:=controller, /lane/pan_target 구독)를 띄움. "
 +                                          "이때 lane_pan 은 none 으로 둘 것 (pan_node 가 이미 떠 있음)"),
          DeclareLaunchArgument("with_lane", default_value="true",
                                description="true면 2D 차선 주행(lucoCV lane_nav)을 대기 상태로 같이 실행. "
                                            "태스크 플래너가 /lane_drive/start 로 출발. "
-@@ -150,6 +166,16 @@
+@@ -150,6 +167,16 @@
              arguments=["joint_state_broadcaster", "diff_drive_controller"],
          ),
          arm_spawner,
