@@ -31,7 +31,7 @@ except ImportError:         # lane_nav 가 없으면 보정 없이 (URDF + camer
 
 def apply_correction(T_base_optical, offset, camera_deg, mount_deg, R_base_mount):
     """
-    URDF TF(base ← optical_frame) → 보정한 base ← 컬러 렌즈 4x4.
+    카메라 TF(base ← 영상 frame_id 또는 optical_frame) → 보정한 base ← 컬러 렌즈 4x4.
 
     lane_nav.ros_util.corrected_camera 와 같은 식인데 mount 회전을 base 좌표로 옮김:
     M_base = R_bm · M · R_bmᵀ (R_bm: base ← mount 프레임 회전, lane_nav 는 base_front).

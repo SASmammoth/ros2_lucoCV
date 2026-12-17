@@ -5,6 +5,8 @@
     ros2 launch lane_nav lane_nav.launch.py
 
 손목 카메라도 팀원 설정(컬러 640x480x15)으로 같이 띄운다 (GUI 영상 유지). 끄려면 wrist:=false.
+카메라 TF: 드라이버 프레임(head_d435_*, wrist_d435_*)을 URDF head_camera_link / wrist_camera_link 에
+정적 TF 로 붙인다 (luco_vision/camera_frames.py). 영상 frame_id 로 base_link 까지 이어짐.
 카메라 노출 / 화이트밸런스 고정: auto_exposure:=false exposure:=<값> gain:=<값> auto_wb:=false white_balance:=<값>
 자동 노출은 기본으로 fps 우선 (ae_priority:=false, rgb_camera.auto_exposure_priority). 예전 동작은 ae_priority:=true
 
@@ -30,6 +32,7 @@ from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node, SetParameter
+from luco_vision.camera_frames import camera_name, static_tf_node
 
 JPEG_QUALITY = 80
 
@@ -40,7 +43,8 @@ def cameras(context):
     if lc('cameras') != 'true':
         return nodes
     head = {
-        'camera_name': 'head_camera',
+        # 프레임 이름 head_d435_* (URDF head_camera_link 와 겹치지 않게). URDF 에는 정적 TF 로 이음
+        'camera_name': camera_name('head'),
         'serial_no': lc('head_serial'),
         'enable_color': True,
         'enable_depth': True,
@@ -63,15 +67,17 @@ def cameras(context):
         head['rgb_camera.white_balance'] = float(lc('white_balance'))
     nodes.append(Node(package='realsense2_camera', executable='realsense2_camera_node',
                       namespace='head', name='camera', output='screen', parameters=[head]))
+    nodes.append(static_tf_node('head'))            # head_camera_link → head_d435_link
     if lc('wrist') == 'true':
         nodes.append(Node(
             package='realsense2_camera', executable='realsense2_camera_node',
             namespace='camera', name='camera', output='screen',
-            parameters=[{'camera_name': 'camera', 'serial_no': lc('wrist_serial'),
+            parameters=[{'camera_name': camera_name('wrist'), 'serial_no': lc('wrist_serial'),
                          'enable_color': True, 'enable_depth': False,
                          'enable_infra1': False, 'enable_infra2': False,
                          'rgb_camera.color_profile': '640x480x15',
                          '.camera.color.image_raw.compressed.jpeg_quality': JPEG_QUALITY}]))
+        nodes.append(static_tf_node('wrist'))       # wrist_camera_link → wrist_d435_link
     return nodes
 
 

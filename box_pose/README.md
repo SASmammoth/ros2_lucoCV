@@ -34,6 +34,24 @@ ros2 launch box_pose box_pose.launch.py
 - 한 번만 추정: `ros2 service call /box_pose_node/estimate std_srvs/srv/Trigger`
 - 설정(상자 치수, 카메라 오프셋 등): `config/box_pose.yaml`
 
+## 카메라 TF
+
+상자 점은 **영상 `header.frame_id`(드라이버 컬러 optical 프레임)** 의 TF 로 `base_link` 로 옮김 (`optical_frame` 이
+비어 있을 때, 기본). 렌즈 오프셋을 노드에서 따로 더하지 않음.
+
+```
+base_link → … → camera_pan_link → head_camera_link (URDF, D435 본체 앞쪽 가운데)
+   → head_d435_link (정적 TF, 깊이 원점 = 왼쪽 IR: x -2.3 mm, y +17.5 mm)
+      → head_d435_color_frame → head_d435_color_optical_frame (드라이버 공장 보정)
+```
+
+- 정적 TF 값과 프레임 이름: `luco_vision/luco_vision/camera_frames.py` (헤드·손목). `lane_nav.launch.py`
+  (bringup) 와 `box_pose.launch.py` 가 카메라와 같이 띄움. 따로: `ros2 launch luco_vision camera_tf.launch.py`
+- 드라이버 `camera_name` 은 `head_d435` / `wrist_d435`. URDF 링크 이름(`head_camera_link`)과 같으면 드라이버
+  루트가 URDF 링크로 합쳐져 17.5 mm 가 빠짐 (예전 문제)
+- `camera_calib_tf` 보정은 `head_camera_joint` / `camera_pan_joint` 에 들어가므로 이 프레임들에도 적용됨
+- 예전 방식(URDF `head_camera_optical_frame` + `camera_offset [-0.0325, 0, -0.0023]`)도 파라미터로 가능
+
 ## 카메라 장착 보정 (lane_nav 와 같은 값)
 
 `lane_nav` 의 `check_camera_pose` 가 저장한 보정 파일(`~/.ros/lane_nav/camera_calib.yaml`)을 같이 씀.
@@ -48,7 +66,7 @@ lane_grid_node 와 같은 카메라 자세로 상자를 계산함. 계산은 lan
 
 | 파라미터 | 기본 | 뜻 |
 |---|---|---|
-| `camera_calib` | true | false 면 보정 없이 URDF + `camera_offset` 만 (이전 동작) |
+| `camera_calib` | true | false 면 보정 없이 카메라 TF 만 |
 | `calib_file` | `~/.ros/lane_nav/camera_calib.yaml` | 보정 파일 (`LANE_NAV_CALIB` 환경 변수와 같음) |
 | `calib_frame` | `base_front` | `mount_correction_deg` 의 기준 프레임 |
 
@@ -102,7 +120,7 @@ ros2 lifecycle set /box_pose_node deactivate   # 상자 단계 끝 → inactive
 
 - 카메라는 `with_lane` 이 띄우는 헤드 D435 (`/head/camera/...`, 정렬 깊이 포함)를 구독.
   `with_lane:=false` 면 헤드 깊이가 없어 추정 안 됨.
-- TF(`base_link` ← `head_camera_optical_frame`)는 bringup 의 robot_state_publisher 가 줌.
+- TF: URDF 부분은 bringup 의 robot_state_publisher, 카메라 부분은 `with_lane` 의 realsense + 정적 TF (위 "카메라 TF").
 - `~/venvs/vision/bin/python` 이 있으면 그 python 으로 실행 (openvino).
 
 ```bash

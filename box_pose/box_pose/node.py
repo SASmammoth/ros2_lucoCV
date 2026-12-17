@@ -144,15 +144,16 @@ class BoxPoseNode(Node):
             os.environ.get('LUCO_MODEL_DIR', '~/luco_ws/model'), 'box_openvino_model'))
         self.device = p('device', 'AUTO')
         self.conf = p('conf', 0.5)
-        self.color_topic = p('color_topic', '/camera/camera/color/image_raw')
-        self.depth_topic = p('depth_topic', '/camera/camera/aligned_depth_to_color/image_raw')
-        self.info_topic = p('info_topic', '/camera/camera/color/camera_info')
+        self.color_topic = p('color_topic', '/head/camera/color/image_raw')
+        self.depth_topic = p('depth_topic', '/head/camera/aligned_depth_to_color/image_raw')
+        self.info_topic = p('info_topic', '/head/camera/color/camera_info')
         self.base_frame = p('base_frame', 'base_link')
-        # realsense 의 frame_id 는 luco URDF 와 이어져 있지 않아 URDF 프레임 이름을 지정
-        self.optical_frame = p('optical_frame', 'head_camera_optical_frame')
-        # optical_frame 원점에서 D435 컬러 렌즈까지 (optical 좌표: 오른쪽, 아래, 앞, m).
-        # URDF head_camera_link 는 본체 앞면 가운데라 렌즈는 왼쪽 32.5mm, 앞면에서 4.3mm 뒤
-        self.camera_offset = np.array(p('camera_offset', [-0.0325, 0.0, -0.0023]), float)
+        # 카메라 프레임. 비우면 영상 header.frame_id (드라이버 컬러 optical, 예 head_d435_color_optical_frame).
+        # 드라이버 TF 는 luco_vision/camera_frames.py 의 정적 TF 로 URDF head_camera_link 에 붙어 있음
+        self.optical_frame = p('optical_frame', '')
+        # optical_frame 원점에서 컬러 렌즈까지 (optical 좌표: 오른쪽, 아래, 앞, m).
+        # 드라이버 프레임을 쓰면 0. URDF head_camera_optical_frame 을 쓸 때만 [-0.0325, 0.0, -0.0023]
+        self.camera_offset = np.array(p('camera_offset', [0.0, 0.0, 0.0]), float)
         self.qos = (QoSProfile(depth=2, reliability=ReliabilityPolicy.RELIABLE)
                     if p('qos_reliable', True) else qos_profile_sensor_data)
 
@@ -222,7 +223,8 @@ class BoxPoseNode(Node):
         self.active = True
         self.set_lc('active')
         self.get_logger().info(
-            f'활성: 구독 {self.color_topic} + depth, 서비스 ~/estimate, ~/get_pose'
+            f'활성: 구독 {self.color_topic} + depth, 카메라 TF {self.optical_frame or "영상 frame_id"}, '
+            f'서비스 ~/estimate, ~/get_pose'
             + (f', {self.auto_period}s 마다 자동 추정' if self.auto_period > 0 else ''))
         return TransitionCallbackReturn.SUCCESS
 
@@ -401,10 +403,10 @@ class BoxPoseNode(Node):
             self.collecting = False
             return list(self.frames)
 
-    def lookup(self, stamp):
-        """base ← 컬러 렌즈 4x4 (URDF TF + camera_offset + 장착 보정)."""
+    def lookup(self, header):
+        """base ← 컬러 렌즈 4x4 (영상 frame_id 또는 optical_frame 의 TF + camera_offset + 장착 보정)."""
         tf = self.tf_buffer.lookup_transform(
-            self.base_frame, self.optical_frame, Time.from_msg(stamp),
+            self.base_frame, self.optical_frame or header.frame_id, Time.from_msg(header.stamp),
             timeout=Duration(seconds=0.2))
         T = tf_to_matrix(tf)
         if self.calib is None or self.tf_calib:
@@ -435,7 +437,7 @@ class BoxPoseNode(Node):
         dets = []
         for color_msg, depth_msg in frames:
             try:
-                T = self.lookup(color_msg.header.stamp)
+                T = self.lookup(color_msg.header)
                 depth = depth_to_array(depth_msg)
             except (TransformException, ValueError) as e:
                 errors.append(str(e))
@@ -557,7 +559,7 @@ class BoxPoseNode(Node):
             T = None
             if boxes:
                 try:
-                    T = self.lookup(color_msg.header.stamp)
+                    T = self.lookup(color_msg.header)
                 except TransformException:
                     pass
             self.debug_pub.publish(self.debug_image(color_msg, boxes, T, dets))
