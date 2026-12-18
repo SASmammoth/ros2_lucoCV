@@ -6,6 +6,11 @@
     → ③ 관측 점수 / 이동 거리 삭제 / 틈 잇기 (core.lane_grid, 식 4~5)
     → /lane_grid (벽 100, 나머지 0), /lane/known, /lane/finish (노란 선 확정 뒤)
 
+노란 선 너머 가상 벽 (finish_walls): 노란 선이 확정되면 선 양끝에서 진행 방향으로 finish_wall_len 만큼
+  벽을 /lane_grid 에 겹쳐 발행한다 (흰 선 연장). 정지 위치가 선 너머라 선 너머가 넓은 바닥이면
+  lane_path_node 가 새는 것(leak)으로 멈추거나 목표가 옆으로 빠지기 때문. 격자 점수에는 넣지 않고
+  매 프레임 지금 선 추정으로 다시 그린다 (선 추정이 다듬어져도 옛 벽이 남지 않게).
+
 카메라 자세: realsense 의 frame_id 는 luco URDF 와 이어져 있지 않다 (box_pose 와 같은 상황).
   → URDF 의 optical_frame(head_camera_optical_frame) TF 를 쓰고, 거기서 컬러 렌즈까지 camera_offset 을 더한다.
   TF 는 영상 stamp 시각으로 조회한다 (최신 TF 를 쓰면 회전 중에 벽이 밀림).
@@ -128,6 +133,12 @@ class LaneGridNode(Node):
             min_len=p('finish_min_len', 0.40).value,
             min_angle_deg=p('finish_min_angle', 60.0).value,
             confirm_frames=p('finish_frames', 5).value))
+        # 노란 선 너머 가상 벽 (위 docstring)
+        self.finish_walls = p('finish_walls', True).value
+        self.finish_wall_len = p('finish_wall_len', 1.0).value        # 선에서 앞으로 (m)
+        self.finish_wall_back = p('finish_wall_back', 0.10).value     # 선에서 뒤로 (흰 선 끝과 이어지게)
+        self.finish_wall_margin = p('finish_wall_margin', 0.0).value  # 선 끝에서 바깥으로 (음수 = 안쪽)
+        self.finish_nv = None           # 노란 선 법선 (로봇 → 선). 처음 정한 부호를 유지
         self.debug_quality = p('debug_jpeg_quality', 70).value
         # 정면 장애물 (4-2): 헤드 깊이에서 바닥보다 높은 점 → /lane/obstacles (PointCloud2, base_frame).
         # 라이다는 카메라 쪽 약 60° 가 팔에 가려 정면을 못 봄. 지역 지도 / collision_monitor 가 씀
@@ -290,6 +301,7 @@ class LaneGridNode(Node):
     def reset_grid(self):
         self.grid = LaneGrid(self.gp)
         self.fd.reset()
+        self.finish_nv = None
         self.last_pose = None
 
     def on_reset(self, req, res):
@@ -497,8 +509,41 @@ class LaneGridNode(Node):
         m.data = data.ravel().tolist()
         return m
 
+    def finish_normal(self, d, mid, pose):
+        """노란 선 법선 (로봇 → 선 방향). 처음에는 로봇 위치로 부호를 정하고, 그 뒤로는 그 부호를 유지한다.
+        로봇 중심이 선을 넘어도 뒤집히지 않게 (정지 위치가 선 너머라 넘어감)."""
+        nv = np.array([-d[1], d[0]])
+        if self.finish_nv is None:
+            if (mid - np.array(pose[:2])) @ nv < 0:
+                nv = -nv
+        elif nv @ self.finish_nv < 0:
+            nv = -nv
+        self.finish_nv = nv
+        return nv
+
+    def finish_segments(self):
+        """노란 선 너머 가상 벽 2개 [(x0, y0, x1, y1), ...] (odom). 선 미확정 / 끔이면 []."""
+        if not (self.finish_walls and self.fd.confirmed) or self.finish_nv is None:
+            return []
+        ln, ends = self.fd.line(), self.fd.extent()
+        if ln is None or ends is None:
+            return []
+        mid, d = ln
+        nv = self.finish_nv
+        segs = []
+        for e in ends:
+            out = d if (e - mid) @ d >= 0 else -d               # 선 끝에서 바깥쪽
+            base = e + out * self.finish_wall_margin
+            a, b = base - nv * self.finish_wall_back, base + nv * self.finish_wall_len
+            segs.append((a[0], a[1], b[0], b[1]))
+        return segs
+
     def publish_grids(self, stamp):
-        self.grid_pub.publish(self.grid_msg(self.grid.occupancy(), stamp))
+        occ = self.grid.occupancy()
+        segs = self.finish_segments()
+        if segs:
+            occ[self.grid.segments_mask(segs)] = 100
+        self.grid_pub.publish(self.grid_msg(occ, stamp))
         self.known_pub.publish(self.grid_msg(self.grid.known_occupancy(), stamp))
 
     def publish_finish(self, stamp, pose):
@@ -506,9 +551,7 @@ class LaneGridNode(Node):
         if ln is None:
             return
         mid, d = ln
-        nv = np.array([-d[1], d[0]])
-        if (mid - np.array(pose[:2])) @ nv < 0:
-            nv = -nv
+        nv = self.finish_normal(d, mid, pose)
         m = PoseStamped()
         m.header.stamp = stamp
         m.header.frame_id = self.odom_frame

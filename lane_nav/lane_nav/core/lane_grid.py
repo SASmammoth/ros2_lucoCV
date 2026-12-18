@@ -173,14 +173,18 @@ class LaneGrid:
         self.wall = (self.S >= p.s_on) | (self.wall & (self.S > p.s_off))
         self.pinned &= self.wall
 
-    def add_segments(self, segs_xy):
-        """가상 벽 (7.4): odom 선분 [(x0, y0, x1, y1), ...] 을 점수 S_max 벽으로 그린다. 7.2 규칙으로 사라짐."""
+    def segments_mask(self, segs_xy):
+        """odom 선분 [(x0, y0, x1, y1), ...] 을 1칸 두께로 그린 (n, n) bool. 격자 상태는 안 바꿈."""
         img = np.zeros((self.n, self.n), np.uint8)
         for x0, y0, x1, y1 in segs_xy:
             i0, j0, _ = self.to_ij([[x0, y0]])
             i1, j1, _ = self.to_ij([[x1, y1]])
             cv2.line(img, (int(j0[0]), int(i0[0])), (int(j1[0]), int(i1[0])), 1, 1)
-        m = img.astype(bool)
+        return img.astype(bool)
+
+    def add_segments(self, segs_xy):
+        """가상 벽 (7.4): odom 선분 [(x0, y0, x1, y1), ...] 을 점수 S_max 벽으로 그린다. 7.2 규칙으로 사라짐."""
+        m = self.segments_mask(segs_xy)
         self.S[m] = self.p.s_max
         self.s_seen[m] = self.s
         self.wall |= m

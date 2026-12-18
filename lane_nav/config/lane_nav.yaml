@@ -98,6 +98,12 @@ lane_grid_node:
     finish_min_len: 0.40
     finish_min_angle: 60.0
     finish_frames: 5
+    # 노란 선 너머 가상 벽: 확정되면 선 양끝에서 진행 방향으로 벽을 /lane_grid 에 겹쳐 발행 (흰 선 연장).
+    # 정지 위치가 선 너머(lane_path_node finish_gap)라 선 너머가 넓은 바닥이면 leak 으로 멈추던 문제
+    finish_walls: true
+    finish_wall_len: 1.0            # 선에서 앞으로 (m). 정지 평면 + 바퀴 앞끝(약 0.63 m)보다 길게
+    finish_wall_back: 0.10          # 선에서 뒤로 (m). 흰 선 끝과 틈 없이 이어지게
+    finish_wall_margin: 0.0         # 선 끝에서 바깥으로 (m). 노란 테이프가 흰 선 밖까지 길면 음수
     debug_jpeg_quality: 70
 
 lane_path_node:

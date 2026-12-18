@@ -46,6 +46,7 @@ class FinishDetector:
         self.last_mid = None
         self.confirmed = False
         self._acc = []              # 확정 뒤 (중점, 방향) 누적
+        self._ends = []             # 확정 뒤 관측한 선 양끝 점 (선 너머 가상 벽 위치, extent())
 
     def reset(self):
         self.__init__(self.p)
@@ -70,6 +71,7 @@ class FinishDetector:
             if self.confirmed:
                 ref = self._acc[0][1] if self._acc else d          # 방향 부호를 첫 관측과 맞춤
                 self._acc.append((mid, d if d @ ref >= 0 else -d))
+                self._ends += [mid - d * length / 2.0, mid + d * length / 2.0]
         elif not self.confirmed:
             self.count = 0
             self.last_mid = None
@@ -83,6 +85,18 @@ class FinishDetector:
         dirs = np.array([a[1] for a in self._acc])
         d = dirs.mean(axis=0)
         return mids.mean(axis=0), d / np.linalg.norm(d)
+
+    def extent(self):
+        """확정된 선의 양끝 (a, b) odom xy. 지금까지 본 끝점을 평균 선에 투영한 최소 ~ 최대 (합집합).
+
+        한 프레임에는 선 일부만 보일 수 있어서 (pan, 시야 끝) 프레임마다 길이를 평균하지 않고 합친다.
+        """
+        ln = self.line()
+        if ln is None or not self._ends:
+            return None
+        mid, d = ln
+        t = (np.array(self._ends) - mid) @ d
+        return mid + d * t.min(), mid + d * t.max()
 
     def stop_line(self, robot_xy, front, gap):
         """center_path.plan 의 stop_line: (점, 법선). 로봇 중심이 이 평면을 넘지 않으면 앞끝이 선 gap 앞."""
