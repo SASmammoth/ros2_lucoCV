@@ -13,7 +13,8 @@ victim_box_node:
     # 판정 (all_live.py 옵션과 같은 값)
     conf: 0.25                   # 세그 탐지 최소 신뢰도
     ring_conf: 0.5               # 원형 표적 판정에 쓸 최소 신뢰도
-    levels: 3                    # 원형 표적: 필요한 level 수
+    levels: 3                    # 원형 표적: 볼 level 수 (C형 클램프 개수)
+    min_levels: 2                # 원형 표적: 이만큼만 확정돼도 통과 (나머지는 ring_extra_wait 동안 더 기다림)
     rel: false                   # 원형 표적: 탭 기준 방향
     hazmat_conf: 0.5
     hazmat_imgsz: 640
@@ -24,6 +25,7 @@ victim_box_node:
 
     # 작업 (태스크 플래너 /victim_box/start) 확정 기준
     ring_ratio: 0.6              # 원형 표적: level 마다 최소 득표율
+    ring_extra_wait: 5.0         # 원형 표적: min_levels 확정 뒤 levels 까지 기다리는 시간 (s)
     hazmat_settle: 2.0           # 하즈맷: 확정 목록이 이 시간 동안 안 바뀌면 끝
     timeout: 60.0                # 이 안에 다 확정 못 하면 failed
     deactivate_on_finish: true   # 작업 때문에 켰으면 끝나고 다시 비활성

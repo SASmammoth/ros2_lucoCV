@@ -442,11 +442,13 @@ def level_lines(res, rel=False):
 # ── 여러 프레임 다수결 ──────────────────────────────────────
 class LevelVoter:
     """최근 n프레임의 레벨별 방향을 margin 가중치로 투표.
-    OK / AMBIGUOUS 결과만 반영 (LOW_RES 등은 무시)"""
+    OK / AMBIGUOUS 결과만 반영 (LOW_RES 등은 무시). 필요한 level 수(need_levels)보다 안쪽 level 은
+    구멍이 min_gap_px 보다 작으면 그 level 만 뺌 (멀리서 작게 보여 방향을 믿을 수 없음)"""
 
-    def __init__(self, n=15, rel=False):
+    def __init__(self, n=15, rel=False, min_gap_px=4.0):
         self.hist = deque(maxlen=n)
         self.rel = rel
+        self.min_gap_px = min_gap_px
 
     def reset(self):
         self.hist.clear()
@@ -456,6 +458,8 @@ class LevelVoter:
             return
         frame = {}
         for L in res.levels:
+            if L.gap_px < self.min_gap_px:
+                continue
             if self.rel:
                 if L.rel_dir8 is None:
                     continue

@@ -23,7 +23,9 @@
     태스크 플래너 상태(planner_state_topic)가 planner_stage 에서 다른 것으로 바뀌면 작업을 끝낸다.
 
   확정 기준 (작업 중)
-    ring   : 다수결 창(vote 프레임)이 찼고 level 1..levels 모두 득표율 ≥ ring_ratio
+    ring   : 다수결 창(vote 프레임)이 찼고 level 1..min_levels 가 득표율 ≥ ring_ratio 이면 후보.
+             level 1..levels 까지 다 확정되면 바로 끝, 아니면 ring_extra_wait 초 더 기다렸다가
+             그때까지 확정된 level 로 끝 (예: C형 클램프 3개 중 2개만 보여도 통과, 결과에 '(L3 안 보임)')
     rot    : RotTracker DONE (TIMEOUT 이면 그 미션 실패)
     qr     : QRVoter 확정
     hazmat : 확정 목록이 비지 않고 hazmat_settle 초 동안 안 바뀜
@@ -104,6 +106,7 @@ class VisionNode(Node):
             conf=p('conf', 0.25).value,
             ring_conf=p('ring_conf', 0.5).value,
             levels=p('levels', 3).value,
+            min_levels=p('min_levels', 2).value,
             rel=p('rel', False).value,
             hazmat_conf=p('hazmat_conf', 0.5).value,
             hazmat_imgsz=p('hazmat_imgsz', 640).value,
@@ -114,6 +117,7 @@ class VisionNode(Node):
         )
         # 작업(태스크 플래너) 확정 기준
         self.ring_ratio = p('ring_ratio', 0.6).value
+        self.ring_extra_wait = p('ring_extra_wait', 5.0).value
         self.hazmat_settle = p('hazmat_settle', 2.0).value
         self.timeout = p('timeout', 60.0).value
         self.deactivate_on_finish = p('deactivate_on_finish', True).value
@@ -144,6 +148,7 @@ class VisionNode(Node):
         self.pending_start = None           # 시작 요청된 미션 목록 (tick 이 configure / activate)
         self.finish_req = None              # 처리 스레드가 정한 끝 (text, warn) → tick 이 처리
         self.free = {}                      # 자유 실행 중 이미 알린 확정 (all_live 처럼 새로 확정된 것만 로그)
+        self.ring_min_t = None              # 원형 표적 min_levels 까지 확정된 시각 (나머지 level 기다림)
         self.planner_state = ''
         self.last_status = None
         self.fps = 0.0
@@ -299,13 +304,7 @@ class VisionNode(Node):
         """미션 m 의 지금 확정 결과 문자열 (없으면 None, 실패면 'FAIL: ...')."""
         J = self.J
         if m == 'ring':
-            r = J.ring_v.result()
-            need = range(1, J.args.levels + 1)
-            if len(J.ring_v.hist) < J.args.vote or any(
-                    lv not in r or r[lv][1] < self.ring_ratio for lv in need):
-                return None
-            name = (lambda d: str(d)) if J.rel else (lambda d: self.al.ring_lib.DIR_NAME[d])
-            return ' '.join(f'L{lv}:{name(r[lv][0])}' for lv in need)
+            return self.ring_confirmed()
         if m == 'rot':
             if J.rot_t.status == 'DONE':
                 return J.rot_t.result
@@ -318,6 +317,35 @@ class VisionNode(Node):
             c = J.haz_v.confirmed()
             return ', '.join(sorted(c)) if c else None
         return None
+
+    def ring_confirmed(self):
+        """원형 표적: level 1..min_levels 확정이 기본, levels 까지 다 되면 바로, 아니면 ring_extra_wait 뒤."""
+        J = self.J
+        r = J.ring_v.result()
+        n_max = J.args.levels
+        n_min = max(1, min(J.args.min_levels, n_max))
+        min_frames = max(1, J.args.vote // 2)       # 안쪽 level 은 가끔만 보이면 안 믿음
+
+        def ok(lv):
+            return lv in r and r[lv][1] >= self.ring_ratio and r[lv][2] >= min_frames
+
+        if len(J.ring_v.hist) < J.args.vote or not all(ok(lv) for lv in range(1, n_min + 1)):
+            self.ring_min_t = None
+            return None
+        n = n_min
+        while n < n_max and ok(n + 1):
+            n += 1
+        if n < n_max:
+            now = time.time()
+            if self.ring_min_t is None:
+                self.ring_min_t = now
+                self.get_logger().info(f'RING L1~L{n} 확정, L{n + 1} 을 {self.ring_extra_wait:.0f}s 더 '
+                                       '기다림 (안 보이면 그대로 통과)')
+            if now - self.ring_min_t < self.ring_extra_wait:
+                return None
+        name = (lambda d: str(d)) if J.rel else (lambda d: self.al.ring_lib.DIR_NAME[d])
+        text = ' '.join(f'L{lv}:{name(r[lv][0])}' for lv in range(1, n + 1))
+        return text + (f' (L{n + 1} 안 보임)' if n < n_max else '')
 
     def after_frame(self):
         """한 프레임 처리 뒤 (lock 안): 새 확정 로그, 작업이면 끝났는지."""
@@ -488,6 +516,7 @@ class VisionNode(Node):
             with self.lock:
                 self.J.on = {k: (k in missions) for k in TASKS}
                 self.J.reset()
+                self.ring_min_t = None
                 self.job = {'missions': missions, 't0': time.time(), 'done': {},
                             'haz_last': None, 'haz_t': 0.0, 'activated': not was_active}
             self.get_logger().info(f'작업 시작: {",".join(missions)} (제한 {self.timeout:.0f}s)')

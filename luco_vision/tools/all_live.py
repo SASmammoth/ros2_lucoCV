@@ -124,7 +124,9 @@ class AllJudge:
                                          f"conf {dets['ring'][2]:.2f} < {self.args.ring_conf}", dets["ring"][2])
             else:
                 poly, _, c = dets["ring"]
-                rr = ring_lib.judge_ring_from_poly(img, poly, conf=c, need_levels=self.args.levels)
+                # 프레임 판정은 min_levels 만 있으면 통과 (그 안쪽 level 은 보이면 같이 투표)
+                need = getattr(self.args, "min_levels", None) or self.args.levels
+                rr = ring_lib.judge_ring_from_poly(img, poly, conf=c, need_levels=need)
             res["ring"] = rr
             if t is not None:
                 self.ring_v.add(rr)
@@ -400,6 +402,8 @@ def main():
     ap.add_argument("--conf", type=float, default=0.25, help="세그 탐지 최소 신뢰도")
     ap.add_argument("--ring-conf", type=float, default=0.5, help="원형 표적 판정에 쓸 최소 신뢰도")
     ap.add_argument("--levels", type=int, default=3, help="원형 표적: 필요한 level 수")
+    ap.add_argument("--min-levels", type=int, default=None,
+                    help="원형 표적: 프레임 판정에 필요한 최소 level 수 (기본 = --levels)")
     ap.add_argument("--rel", action="store_true", help="원형 표적: 탭 기준으로 시작")
     ap.add_argument("--hazmat-conf", type=float, default=0.5)
     ap.add_argument("--hazmat-imgsz", type=int, default=640)
