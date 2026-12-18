@@ -2,13 +2,19 @@
 
     ros2 launch luco_bringup luco.launch.py with_cameras:=false use_mock_arm:=true pan_fixed:=false
     ros2 launch lane_nav lane_nav.launch.py
-    ros2 launch lane_nav drive.launch.py
+    ros2 launch lane_nav drive.launch.py                         # 제어기 RPP (기본)
+    ros2 launch lane_nav drive.launch.py controller:=mppi        # 제어기 MPPI
     ros2 service call /lane_drive/start std_srvs/srv/Trigger      # 출발 (조이스틱을 손에 쥐고: 스틱이 항상 우선)
     ros2 topic echo /lane_drive/status
     ros2 service call /lane_drive/cancel std_srvs/srv/Trigger     # 정지
 
+설정 파일 (luco3dnav navigation.launch.py 의 params_file 처럼 Nav2 설정 파일을 통째로 주입)
+  nav2_params  Nav2 노드(controller_server / local_costmap / collision_monitor). 비우면 controller 로 고름:
+               controller:=rpp -> config/nav2_rpp.yaml, controller:=mppi -> config/nav2_mppi.yaml
+  params       lane_drive 노드 (config/lane_drive.yaml). 제어기와 상관없음 (controller_id LaneFollow 공통)
+
 띄우는 것 (/lane 네임스페이스: 팀 Nav2 의 controller_server / collision_monitor 와 겹치지 않게)
-  /lane/controller_server   RPP (config/lane_drive.yaml 의 LaneFollow) + 지역 지도 (라이다 + 헤드 깊이)
+  /lane/controller_server   RPP 또는 MPPI (nav2_params 의 LaneFollow) + 지역 지도 (라이다 + 헤드 깊이)
   /lane/collision_monitor   마지막 안전장치. 제어기 cmd_vel_raw -> cmd_vel_safe -> cmd_out
   /lane_drive               /lane/path -> /lane/follow_path, /lane_drive/start·status·cancel
                             + 라이프사이클 관리: 위 두 노드와 lane_grid_node / lane_path_node 를 켜지면 비활성,
@@ -34,6 +40,11 @@ from launch_ros.actions import Node, SetParameter
 def nodes(context):
     lc = lambda n: LaunchConfiguration(n).perform(context)     # noqa: E731
     params = lc('params')
+    controller = lc('controller')
+    if controller not in ('rpp', 'mppi'):
+        raise RuntimeError(f"controller:={controller} -> rpp / mppi 중 하나")
+    nav2_params = lc('nav2_params') or os.path.join(
+        get_package_share_directory('lane_nav'), 'config', f'nav2_{controller}.yaml')
     use_cm = lc('use_collision_monitor') == 'true'
     use_lidar = lc('use_lidar') == 'true'
     # 노드 이름을 적은 덮어쓰기 파일 (dict 로 넘기면 /** 로 저장돼 yaml 의 노드 이름 값에 밀림)
@@ -54,19 +65,20 @@ def nodes(context):
     f = tempfile.NamedTemporaryFile('w', prefix='lane_drive_', suffix='.yaml', delete=False)
     f.write(over)
     f.close()
-    files = [params, f.name]
+    nav2_files = [nav2_params, f.name]      # Nav2 노드: 제어기별 nav2 yaml + launch 덮어쓰기
+    drive_files = [params, f.name]          # lane_drive
     out = [
         Node(package='nav2_controller', executable='controller_server', name='controller_server',
-             namespace='lane', output='screen', parameters=files,
+             namespace='lane', output='screen', parameters=nav2_files,
              remappings=[('cmd_vel', 'cmd_vel_raw' if use_cm else lc('cmd_out'))]),
         Node(package='lane_nav', executable='lane_drive', name='lane_drive', output='screen',
-             parameters=files),
+             parameters=drive_files),
     ]
     if use_cm:
         out.append(Node(package='nav2_collision_monitor', executable='collision_monitor',
                         name='collision_monitor', namespace='lane', output='screen',
-                        parameters=files, remappings=[('cmd_vel_safe', lc('cmd_out'))]))
-    print(f'[drive] 충돌 감시 {"켬" if use_cm else "끔"}, 라이다 {"씀" if use_lidar else "안 씀"}, '
+                        parameters=nav2_files, remappings=[('cmd_vel_safe', lc('cmd_out'))]))
+    print(f'[drive] 제어기 {controller} ({os.path.basename(nav2_params)}), 충돌 감시 {"켬" if use_cm else "끔"}, 라이다 {"씀" if use_lidar else "안 씀"}, '
           f'명령 -> {lc("cmd_out")}, 팬 {lc("pan_mode")}')
     return out
 
@@ -75,7 +87,12 @@ def generate_launch_description():
     share = get_package_share_directory('lane_nav')
     return LaunchDescription([
         DeclareLaunchArgument('params',
-                              default_value=os.path.join(share, 'config', 'lane_drive.yaml')),
+                              default_value=os.path.join(share, 'config', 'lane_drive.yaml'),
+                              description='lane_drive 노드 설정'),
+        DeclareLaunchArgument('controller', default_value='rpp',
+                              description='rpp: config/nav2_rpp.yaml / mppi: config/nav2_mppi.yaml'),
+        DeclareLaunchArgument('nav2_params', default_value='',
+                              description='Nav2 설정 파일을 직접 지정 (비우면 controller 로 고름)'),
         DeclareLaunchArgument('cmd_out', default_value='/drive_guard/cmd_vel',
                               description='최종 속도 명령 (TwistStamped, base_footprint). '
                                           '시험: /lane/cmd_test'),

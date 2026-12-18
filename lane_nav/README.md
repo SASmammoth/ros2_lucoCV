@@ -140,7 +140,15 @@ ros2 topic echo /camera_calib/status
               /lane_drive/start·status·cancel (태스크 플래너 규약, mission.py 와 같음)
 ```
 
-- 팀 Nav2 와 겹치지 않게 `/lane` 네임스페이스에 제어기를 따로 띄운다 (`config/lane_drive.yaml`).
+- 팀 Nav2 와 겹치지 않게 `/lane` 네임스페이스에 제어기를 따로 띄운다.
+- 설정 파일 (luco3dnav 의 `params/nav2.yaml` 처럼 Nav2 설정 파일을 통째로 주입):
+  | 파일 | 주입 | 내용 |
+  |---|---|---|
+  | `config/nav2_rpp.yaml` | `controller:=rpp` (기본) | controller_server(RPP `LaneFollow`) + local_costmap + collision_monitor |
+  | `config/nav2_mppi.yaml` | `controller:=mppi` | 같은 구성, 제어기만 MPPI (10 Hz, 로봇 시험 전) |
+  | `config/lane_drive.yaml` | `params:=` | lane_drive 노드만 (두 제어기 공통) |
+
+  다른 파일을 쓰려면 `nav2_params:=<yaml>`. local_costmap / collision_monitor 는 두 nav2 파일에 같은 내용이 있으니 같이 고칠 것.
 - 정면 = 카메라 쪽 = `base_footprint` 뒤쪽 → RPP `allow_reversing: true` (제어기 입장에선 후진), 제자리 회전 끔.
   `lane_drive` 가 경로 자세를 180° 돌려서 보낸다. 명령은 `base_footprint` 기준이라 `front_drive` 를 거치지 않고 `drive_guard` 로.
 - 처음엔 저속 (0.15 m/s). 조이스틱을 손에 쥐고 시작: 스틱을 움직이면 항상 조이스틱이 우선 (`drive_guard`).
@@ -158,7 +166,7 @@ ros2 topic echo /camera_calib/status
 ```bash
 ros2 launch luco_bringup luco.launch.py with_cameras:=false use_mock_arm:=true pan_fixed:=false
 ros2 launch lane_nav lane_nav.launch.py
-ros2 launch lane_nav drive.launch.py                           # 라이다도: use_lidar:=true, 충돌 감시 끄기 use_collision_monitor:=false
+ros2 launch lane_nav drive.launch.py                           # MPPI: controller:=mppi, 라이다도: use_lidar:=true, 충돌 감시 끄기 use_collision_monitor:=false
 ros2 service call /lane_drive/start std_srvs/srv/Trigger       # 출발 (lane_path_node 도 같이 시작)
 ros2 topic echo /lane_drive/status                             # starting -> running | finishing | stopped: .. -> succeeded | failed: ..
 ros2 service call /lane_drive/cancel std_srvs/srv/Trigger      # 정지
