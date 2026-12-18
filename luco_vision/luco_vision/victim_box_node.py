@@ -1,4 +1,4 @@
-"""vision_node: 탐지 미션 4개(원형 표적 · 회전 원판 · QR · 하즈맷) 통합 라이프사이클 노드.
+"""victim_box_node: 탐지 미션 4개(원형 표적 · 회전 원판 · QR · 하즈맷) 통합 라이프사이클 노드.
 
   tools/all_live.py 의 AllJudge(세그 1회 + 하즈맷 1회 → 미션별 판정 + 다수결)와 화면 구성(compose)을
   그대로 가져다 쓴다. 판정 결과는 all_live 와 같고, 입력이 카메라 직접 대신 ROS 영상 토픽이다.
@@ -12,11 +12,11 @@
                  / unconfigured
 
   태스크 플래너 규약 (luco_taskplanner Job, lane_drive 와 같음)
-    /vision/start           (std_srvs/Trigger) missions 파라미터의 미션을 모두
-    /vision/<미션>/start     (std_srvs/Trigger) 그 미션 하나만 (ring / rot / qr / hazmat)
-    /vision/cancel          (std_srvs/Trigger) 지금 작업 취소
-    /vision/reset           (std_srvs/Trigger) 다수결 · 트래커 초기화 (all_live 의 r 키)
-    /vision/status          (std_msgs/String, 마지막 값 유지)
+    /victim_box/start           (std_srvs/Trigger) missions 파라미터의 미션을 모두
+    /victim_box/<미션>/start     (std_srvs/Trigger) 그 미션 하나만 (ring / rot / qr / hazmat)
+    /victim_box/cancel          (std_srvs/Trigger) 지금 작업 취소
+    /victim_box/reset           (std_srvs/Trigger) 다수결 · 트래커 초기화 (all_live 의 r 키)
+    /victim_box/status          (std_msgs/String, 마지막 값 유지)
         waiting_start -> starting -> running: ring,qr (확정 0/2) -> succeeded: <결과> | failed: <이유>
     시작 요청은 바로 응답하고, 비활성이면 스스로 configure / activate. 끝나면(성공 / 실패 / 취소)
     작업 때문에 켰던 것이면 다시 비활성 (deactivate_on_finish).
@@ -30,14 +30,14 @@
     timeout 초 안에 다 확정 못 하면 failed (확정된 것은 같이 적음)
 
   발행
-    /vision/status                     위 상태 (태스크 플래너, 모니터 로그)
-    /vision/result                     확정 결과 한 줄 (작업 끝 = status 와 같은 글, 자유 실행 중엔
+    /victim_box/status                     위 상태 (태스크 플래너, 모니터 로그)
+    /victim_box/result                     확정 결과 한 줄 (작업 끝 = status 와 같은 글, 자유 실행 중엔
                                        새로 확정될 때 '<미션> <결과>', 마지막 값 유지)
-    /vision/debug/image/compressed     all_live 화면 (JPEG, 구독자가 있을 때만, 최대 debug_fps)
+    /victim_box/debug/image/compressed     all_live 화면 (JPEG, 구독자가 있을 때만, 최대 debug_fps)
     ~/state                            라이프사이클 상태 (모니터가 큰 칸을 VISION 으로)
 
   실행 (ultralytics 가 있는 python 이 필요. launch 가 venv 를 prefix 로 씀)
-    ros2 launch luco_vision vision.launch.py
+    ros2 launch luco_vision victim_box.launch.py
 """
 import sys
 import threading
@@ -84,7 +84,7 @@ def image_to_bgr(msg):
 
 class VisionNode(Node):
     def __init__(self):
-        super().__init__('vision_node')
+        super().__init__('victim_box_node')
         p = self.declare_parameter
         sys.path.insert(0, str(tools_dir()))
         import paths            # tools/paths.py: 모델 기본 경로
@@ -117,7 +117,7 @@ class VisionNode(Node):
         self.hazmat_settle = p('hazmat_settle', 2.0).value
         self.timeout = p('timeout', 60.0).value
         self.deactivate_on_finish = p('deactivate_on_finish', True).value
-        self.planner_stage = p('planner_stage', 'VISION').value
+        self.planner_stage = p('planner_stage', 'VICTIM_BOX').value
         planner_topic = p('planner_state_topic', '/task_planner/state').value
         # 화면
         self.debug_fps = p('debug_fps', 5.0).value
@@ -151,22 +151,23 @@ class VisionNode(Node):
         self.t_debug = 0.0
 
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        self.status_pub = self.create_publisher(String, '/vision/status', latched)
-        self.result_pub = self.create_publisher(String, '/vision/result', latched)
-        self.debug_pub = self.create_publisher(CompressedImage, '/vision/debug/image/compressed', 1)
+        self.status_pub = self.create_publisher(String, '/victim_box/status', latched)
+        self.result_pub = self.create_publisher(String, '/victim_box/result', latched)
+        self.debug_pub = self.create_publisher(CompressedImage,
+                                               '/victim_box/debug/image/compressed', 1)
         self.state_pub = self.create_publisher(String, '~/state', latched)
 
         # 서비스는 상태와 상관없이 항상 있음 (부르는 쪽이 기다리다 멈추지 않게)
         srv_group = MutuallyExclusiveCallbackGroup()
-        self.create_service(Trigger, '/vision/start',
+        self.create_service(Trigger, '/victim_box/start',
                             lambda req, res: self.on_start(self.missions, res),
                             callback_group=srv_group)
         for m in TASKS:
-            self.create_service(Trigger, f'/vision/{m}/start',
+            self.create_service(Trigger, f'/victim_box/{m}/start',
                                 lambda req, res, m=m: self.on_start([m], res),
                                 callback_group=srv_group)
-        self.create_service(Trigger, '/vision/cancel', self.on_cancel, callback_group=srv_group)
-        self.create_service(Trigger, '/vision/reset', self.on_reset, callback_group=srv_group)
+        self.create_service(Trigger, '/victim_box/cancel', self.on_cancel, callback_group=srv_group)
+        self.create_service(Trigger, '/victim_box/reset', self.on_reset, callback_group=srv_group)
         if planner_topic:
             self.create_subscription(String, planner_topic, self.on_planner, 10,
                                      callback_group=srv_group)
@@ -179,7 +180,7 @@ class VisionNode(Node):
             if autostart == 'active' and self.lc_state == 'inactive':
                 self.trigger_activate()
         if self.lc_state == 'inactive':
-            self.get_logger().info('비활성으로 대기 (/vision/start 또는 lifecycle activate)')
+            self.get_logger().info('비활성으로 대기 (/victim_box/start 또는 lifecycle activate)')
 
     # ---------------- 라이프사이클 ----------------
     def on_configure(self, state: State) -> TransitionCallbackReturn:
@@ -341,7 +342,8 @@ class VisionNode(Node):
             if m == 'hazmat' and c and not c.startswith('FAIL'):
                 if c != job['haz_last']:
                     job['haz_last'], job['haz_t'] = c, now
-                    self.get_logger().info(f'HAZMAT 후보: {c} ({self.hazmat_settle:.0f}s 동안 안 바뀌면 확정)')
+                    self.get_logger().info(
+                        f'HAZMAT 후보: {c} ({self.hazmat_settle:.0f}s 동안 안 바뀌면 확정)')
                 if now - job['haz_t'] < self.hazmat_settle:
                     continue
             if c:
@@ -387,7 +389,7 @@ class VisionNode(Node):
         else:
             vis = self.al.compose(img, res, self.J, live=True, fps=self.fps, extra=extra)
         if self.show:
-            cv2.imshow('vision_node', vis)
+            cv2.imshow('victim_box_node', vis)
             cv2.waitKey(1)
         if not want_pub:
             return
@@ -419,7 +421,7 @@ class VisionNode(Node):
         missions = [m for m in missions if m in TASKS]
         not_loaded = [m for m in missions if m not in self.missions]
         if self.job is not None or self.pending_start is not None:
-            res.success, res.message = False, '이미 실행 중 (/vision/cancel 먼저)'
+            res.success, res.message = False, '이미 실행 중 (/victim_box/cancel 먼저)'
         elif not missions:
             res.success, res.message = False, '켤 미션이 없음 (missions 파라미터 확인)'
         elif not_loaded:

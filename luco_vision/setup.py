@@ -14,7 +14,7 @@ setup(
         ('share/' + package_name, ['package.xml']),
         ('share/' + package_name + '/launch', glob('launch/*.launch.py')),
         ('share/' + package_name + '/config', glob('config/*.yaml')),
-        # vision_node 가 tools/*_lib.py, all_live.py 를 씀 (symlink-install 이 아니면 여기서 찾음)
+        # victim_box_node 가 tools/*_lib.py, all_live.py 를 씀 (symlink-install 이 아니면 여기서 찾음)
         ('share/' + package_name + '/tools', glob('tools/*.py')),
     ],
     install_requires=['setuptools'],
@@ -33,7 +33,7 @@ setup(
             'camera_node = luco_vision.camera_node:main',
             'pan_state_node = luco_vision.pan_state_node:main',
             'pan_node = luco_vision.pan_node:main',
-            'vision_node = luco_vision.vision_node:main',
+            'victim_box_node = luco_vision.victim_box_node:main',
         ],
     },
 )

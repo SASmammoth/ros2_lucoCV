@@ -80,7 +80,7 @@ python hazmat_live.py --source 폴더/            # 폴더 (라벨이 있으면 
 
 각도는 이미지 기준입니다: 0° = 오른쪽, 시계방향이 +.
 
-## 탐지 미션 노드 (vision_node)
+## 탐지 미션 노드 (victim_box_node)
 
 `all_live.py`를 ROS 2 라이프사이클 노드로 옮긴 것입니다. 판정 코드(`AllJudge`)와 화면(`compose`)은
 `all_live.py`를 그대로 불러 쓰므로 결과가 같고, 입력만 카메라 직접 대신 영상 토픽입니다.
@@ -90,17 +90,17 @@ ultralytics가 들어 있는 venv python으로 실행합니다 (launch가 `~/ven
 (ROS `setup.bash`를 source 한 터미널이면 rclpy는 `PYTHONPATH`로 보임).
 
 ```bash
-ros2 launch luco_vision vision.launch.py                       # 바로 계속 판정 (all_live 처럼)
-ros2 launch luco_vision vision.launch.py autostart:=inactive   # 모델만 올리고 /vision/start 대기
-ros2 launch luco_vision vision.launch.py missions:=ring,qr image_topic:=/head/camera/color/image_raw
+ros2 launch luco_vision victim_box.launch.py                       # 바로 계속 판정 (all_live 처럼)
+ros2 launch luco_vision victim_box.launch.py autostart:=inactive   # 모델만 올리고 /victim_box/start 대기
+ros2 launch luco_vision victim_box.launch.py missions:=ring,qr image_topic:=/head/camera/color/image_raw
 ```
 
 - 라이프사이클: configure = 모델 로드 (약 3초), activate = 영상 구독 + 판정, deactivate = 구독 끊음.
-  `ros2 lifecycle set /vision_node activate` 등으로 직접 바꿔도 됩니다.
-- 화면: `/vision/debug/image/compressed` (all_live 화면, 구독자가 있을 때만). 모니터(luco_monitor)
+  `ros2 lifecycle set /victim_box_node activate` 등으로 직접 바꿔도 됩니다.
+- 화면: `/victim_box/debug/image/compressed` (all_live 화면, 구독자가 있을 때만). 모니터(luco_monitor)
   큰 칸 `VIEW` → `VISION`, `AUTO`면 노드가 active일 때 자동으로 바뀜. `show:=true`면 그 PC에 cv2 창도.
-- 결과: 노드 로그 (`RING 확정: L1:U L2:UL L3:R` 등), `/vision/result` (한 줄), 모니터 로그 칸.
-- 파라미터: `config/vision.yaml` (all_live 옵션과 같은 이름).
+- 결과: 노드 로그 (`RING 확정: L1:U L2:UL L3:R` 등), `/victim_box/result` (한 줄), 모니터 로그 칸.
+- 파라미터: `config/victim_box.yaml` (all_live 옵션과 같은 이름).
 
 ### 태스크 플래너 연동
 
@@ -109,20 +109,21 @@ ros2 launch luco_vision vision.launch.py missions:=ring,qr image_topic:=/head/ca
 
 | 이름 | 종류 | 내용 |
 |---|---|---|
-| `/vision/start` | Trigger | `missions` 파라미터의 미션 전부 |
-| `/vision/<ring\|rot\|qr\|hazmat>/start` | Trigger | 그 미션 하나만 |
-| `/vision/cancel` | Trigger | 지금 작업 취소 |
-| `/vision/reset` | Trigger | 다수결 · 트래커 초기화 (all_live의 `r` 키) |
-| `/vision/status` | String (마지막 값 유지) | `waiting_start` → `starting` → `running: ...` → `succeeded: RING L1:U ... \| QR '...'` / `failed: <이유>` |
-| `/vision_node/state` | String (마지막 값 유지) | 라이프사이클 상태 (모니터용) |
+| `/victim_box/start` | Trigger | `missions` 파라미터의 미션 전부 |
+| `/victim_box/<ring\|rot\|qr\|hazmat>/start` | Trigger | 그 미션 하나만 |
+| `/victim_box/cancel` | Trigger | 지금 작업 취소 |
+| `/victim_box/reset` | Trigger | 다수결 · 트래커 초기화 (all_live의 `r` 키) |
+| `/victim_box/status` | String (마지막 값 유지) | `waiting_start` → `starting` → `running: ...` → `succeeded: RING L1:U ... \| QR '...'` / `failed: <이유>` |
+| `/victim_box_node/state` | String (마지막 값 유지) | 라이프사이클 상태 (모니터용) |
 
 확정 기준: 원형 표적 = 다수결 창(`vote`)이 차고 level마다 득표율 ≥ `ring_ratio`, 회전 = `RotTracker` DONE
 (TIMEOUT이면 실패), QR = `QRVoter` 확정, 하즈맷 = 확정 목록이 `hazmat_settle`초 동안 그대로.
 `timeout`초 안에 다 못 하면 `failed` (확정된 것은 같이 적음). 플래너 단계 이름은 `planner_stage`
-(기본 `VISION`, 이 단계를 나가면 작업을 끝냄). 플래너에 넣을 때는 예를 들어:
+(기본 `VICTIM_BOX`, 이 단계를 나가면 작업을 끝냄). `luco_taskplanner`의 `VICTIM_BOX` 단계가 이미
+같은 이름을 쓰므로 플래너를 고치지 않아도 연결됩니다:
 
 ```python
-'VISION': [Job('/vision/start', '/vision/status', '/vision/cancel', 90.0)],
+'VICTIM_BOX': [Job('/victim_box/start', '/victim_box/status', '/victim_box/cancel', 180.0)],
 ```
 
 ## 테스트용 카메라 노드

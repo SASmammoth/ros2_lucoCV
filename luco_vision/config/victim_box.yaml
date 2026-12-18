@@ -1,5 +1,5 @@
-# vision_node 파라미터 (luco_vision/vision_node.py 맨 위 설명 참고). launch 인자가 있으면 그게 우선.
-vision_node:
+# victim_box_node 파라미터 (luco_vision/victim_box_node.py 맨 위 설명 참고). launch 인자가 있으면 그게 우선.
+victim_box_node:
   ros__parameters:
     # 입력: 손목 D435 컬러 (realsense-ros). 헤드면 /head/camera/color/image_raw
     image_topic: /camera/camera/color/image_raw
@@ -22,15 +22,15 @@ vision_node:
     stop_deg: 10.0               # 회전: 이만큼 돌면 판정
     max_t: 30.0                  # 회전: 시간 제한 (s)
 
-    # 작업 (태스크 플래너 /vision/start) 확정 기준
+    # 작업 (태스크 플래너 /victim_box/start) 확정 기준
     ring_ratio: 0.6              # 원형 표적: level 마다 최소 득표율
     hazmat_settle: 2.0           # 하즈맷: 확정 목록이 이 시간 동안 안 바뀌면 끝
     timeout: 60.0                # 이 안에 다 확정 못 하면 failed
     deactivate_on_finish: true   # 작업 때문에 켰으면 끝나고 다시 비활성
-    planner_stage: VISION        # 태스크 플래너가 이 단계를 나가면 작업 끝냄
+    planner_stage: VICTIM_BOX    # 태스크 플래너가 이 단계를 나가면 작업 끝냄
     planner_state_topic: /task_planner/state
 
-    # 화면 (/vision/debug/image/compressed)
+    # 화면 (/victim_box/debug/image/compressed)
     debug_fps: 5.0
     debug_scale: 0.6             # all_live 화면 (약 2000x720) 에 곱함
     debug_quality: 75
