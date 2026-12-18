@@ -1,0 +1,37 @@
+# vision_node 파라미터 (luco_vision/vision_node.py 맨 위 설명 참고). launch 인자가 있으면 그게 우선.
+vision_node:
+  ros__parameters:
+    # 입력: 손목 D435 컬러 (realsense-ros). 헤드면 /head/camera/color/image_raw
+    image_topic: /camera/camera/color/image_raw
+    compressed: false            # true: <image_topic>/compressed (와이파이 너머로 받을 때)
+    qos_reliable: true
+
+    # 불러올 모델 / 켤 미션 (all_live --only)
+    missions: [ring, rot, qr, hazmat]
+    # weights / hazmat_weights / wechat: 비우면 tools/paths.py 기본 (~/luco_ws/model, LUCO_MODEL_DIR)
+
+    # 판정 (all_live.py 옵션과 같은 값)
+    conf: 0.25                   # 세그 탐지 최소 신뢰도
+    ring_conf: 0.5               # 원형 표적 판정에 쓸 최소 신뢰도
+    levels: 3                    # 원형 표적: 필요한 level 수
+    rel: false                   # 원형 표적: 탭 기준 방향
+    hazmat_conf: 0.5
+    hazmat_imgsz: 640
+    vote: 15                     # 원형 표적 / 하즈맷 다수결 프레임 수
+    skip: 1.0                    # 회전: 첫 탐지 후 버릴 시간 (s)
+    stop_deg: 10.0               # 회전: 이만큼 돌면 판정
+    max_t: 30.0                  # 회전: 시간 제한 (s)
+
+    # 작업 (태스크 플래너 /vision/start) 확정 기준
+    ring_ratio: 0.6              # 원형 표적: level 마다 최소 득표율
+    hazmat_settle: 2.0           # 하즈맷: 확정 목록이 이 시간 동안 안 바뀌면 끝
+    timeout: 60.0                # 이 안에 다 확정 못 하면 failed
+    deactivate_on_finish: true   # 작업 때문에 켰으면 끝나고 다시 비활성
+    planner_stage: VISION        # 태스크 플래너가 이 단계를 나가면 작업 끝냄
+    planner_state_topic: /task_planner/state
+
+    # 화면 (/vision/debug/image/compressed)
+    debug_fps: 5.0
+    debug_scale: 0.6             # all_live 화면 (약 2000x720) 에 곱함
+    debug_quality: 75
+    debug_layout: full           # full = all_live 화면, overlay = 원본 + 결과 글만
