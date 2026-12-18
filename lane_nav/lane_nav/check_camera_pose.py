@@ -67,9 +67,10 @@ def robust_plane(pts, iters=3, tol=0.01):
 
 
 def pan_from_tf(T_raw):
-    """TF 로 본 실제 pan 각도 (camera_pan_joint 부호, deg): 광축의 수평 방향이 정면에서 돈 각도."""
+    """TF 로 본 실제 pan 각도 (camera_pan_joint 부호 = 위에서 반시계 +, deg): 광축의 수평 방향이 정면에서 돈 각도.
+    2026-12-18 URDF 축이 0 0 -1 → 0 0 1 로 바뀌어 부호를 맞춤 (예전에는 시계 + 라 − 를 붙였음)."""
     z = T_raw[:3, 2]                        # optical z (광축) 의 base 방향
-    return -math.degrees(math.atan2(z[1], z[0]))
+    return math.degrees(math.atan2(z[1], z[0]))
 
 
 def expected_pose(T_raw, offset, camera_deg, mount_deg):
@@ -137,7 +138,7 @@ class CheckCameraPose(Node):
         self.roi = p('roi', [0.25, 0.75, 0.55, 0.95]).value      # 가로 / 세로 비율 [u0, u1, v0, v1]
         self.max_range = p('max_range', 2.0).value
         # ±40° 에서는 한쪽 끝에서 왼쪽 바퀴가 영상에 찍혀서 ±35° (2026-12-17)
-        self.sweep = list(p('pan_sweep_deg', [-35.0, 0.0, 35.0]).value)   # camera_pan_joint (시계 +)
+        self.sweep = list(p('pan_sweep_deg', [-35.0, 0.0, 35.0]).value)   # camera_pan_joint (반시계 +)
         self.settle = p('settle', 2.5).value
         pan_topic = p('pan_topic', '/lane/pan_target').value
         # pan 을 못 돌렸을 때(pan_node 없음): true 면 pan 축 보정은 그대로 두고 카메라 보정만 저장

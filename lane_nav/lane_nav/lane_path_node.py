@@ -73,7 +73,7 @@ class LanePathNode(Node):
         self.pan_enable = p('pan_enable', True).value
         self.pan_look = p('pan_look', 1.0).value
         self.pan_limit = math.radians(p('pan_limit_deg', 43.0).value)
-        self.pan_sign = p('pan_sign', -1.0).value          # URDF camera_pan_joint: 위에서 시계 방향 +
+        self.pan_sign = p('pan_sign', 1.0).value           # URDF camera_pan_joint: 위에서 반시계 방향 +
         self.pan_xy = tuple(p('pan_xy', [0.268, 0.008]).value)   # TF 를 못 받을 때 (base_front)
         # 목표는 이 길이 이상인 경로로만 바꿈 (짧은 경로는 목표가 반대편으로 튀어 팬이 ±43° 를 오감, 2026-12-16 bag)
         self.pan_min_path = p('pan_min_path', 0.4).value

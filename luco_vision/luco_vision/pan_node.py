@@ -1,7 +1,8 @@
 """
 카메라 팬(요) 모터 제어 + 각도 발행 (pan_state_node 의 읽기 + 목표 각도 쓰기).
 
-- 목표: target_topic (std_msgs/Float64, rad, URDF camera_pan_joint 기준: 위에서 볼 때 시계 방향 +)
+- 목표: target_topic (std_msgs/Float64, rad, URDF camera_pan_joint 기준: 위에서 볼 때 반시계 방향 +)
+  (2026-12-18 팔 담당이 URDF 축을 0 0 -1 → 0 0 1 로 바꿈: 모터와 같은 부호. 그래서 direction 기본 +1)
 - 기계 제한 ±45° (가운데 기준). limit_deg − margin_deg 안으로 자름.
 - 목표가 target_timeout 초 동안 안 오면 가운데(0)로 돌아감.
 
@@ -135,7 +136,7 @@ class PanNode(Node):
         baud = p('baud', 1000000).value
         dxl_id = p('id', 0).value
         self.zero_tick = p('zero_tick', 2048).value      # 관절 0도(가운데)일 때 모터 값
-        self.direction = p('direction', -1).value         # URDF 시계 방향 + / 모터 반시계 +
+        self.direction = p('direction', 1).value          # URDF 와 모터 모두 반시계 + (예전 URDF 는 -1)
         self.joint = p('joint_name', 'camera_pan_joint').value
         rate = p('rate', 30.0).value
         limit = math.radians(p('limit_deg', 45.0).value)   # 기계 제한 (가운데 기준 ±)
@@ -253,8 +254,7 @@ class PanNode(Node):
             # controller: 명령만 보냄. 실제 각도(joint_states)는 joint_state_broadcaster 가 냄
             if (self.sent is None or abs(goal - self.sent) > self.deadband
                     or now - self.sent_t >= self.resend):
-                # 팔 담당이 팬 관절 방향을 반대로 바꿔 놓아서 명령 부호를 뒤집어 보냄 (2026-12-18 로봇에서 수정)
-                self.cmd_pub.publish(Float64MultiArray(data=[-goal]))
+                self.cmd_pub.publish(Float64MultiArray(data=[goal]))
                 self.sent, self.sent_t = goal, now
             self.watchdog(now)
             return

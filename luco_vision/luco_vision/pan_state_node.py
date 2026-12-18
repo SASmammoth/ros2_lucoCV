@@ -7,7 +7,7 @@ U2D2 포트는 한 프로그램만 써야 하므로 dxl_tilt.py 등과 동시에
 
 사용 예:
     ros2 run luco_vision pan_state_node
-    ros2 run luco_vision pan_state_node --ros-args -p zero_tick:=2048 -p direction:=-1
+    ros2 run luco_vision pan_state_node --ros-args -p zero_tick:=2048 -p direction:=1
 """
 import math
 
@@ -36,8 +36,9 @@ class PanStateNode(Node):
         self.id = self.declare_parameter('id', 0).value
         # zero_tick: 관절 0도(카메라가 로봇 뒤쪽 정면)일 때의 모터 값
         self.zero_tick = self.declare_parameter('zero_tick', 2048).value
-        # direction: URDF 는 위에서 볼 때 시계 방향이 +, 모터는 보통 반시계가 + 라서 -1
-        self.direction = self.declare_parameter('direction', -1).value
+        # direction: URDF 와 모터 모두 위에서 볼 때 반시계가 + 라서 1
+        # (2026-12-18 팔 담당이 URDF 축을 0 0 -1 → 0 0 1 로 바꿈. 예전 URDF 는 -1)
+        self.direction = self.declare_parameter('direction', 1).value
         self.joint = self.declare_parameter('joint_name', 'camera_pan_joint').value
         rate = self.declare_parameter('rate', 30.0).value
 
