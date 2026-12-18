@@ -133,7 +133,7 @@ lane_path_node:
     short_path_time: 1.0
     sensor_timeout: 0.5
     recover_frames: 10
-    finish_gap: 0.05               # 노란 선 너머 정지 여유 (바퀴 뒤끝이 선을 이만큼 넘어서 멈춤)
+    finish_gap: 0.20               # 노란 선 너머 정지 여유 (바퀴 뒤끝이 선을 이만큼 넘어서 멈춤)
     finish_tol: 0.05               # 남은 경로가 이보다 짧으면 도착 (DONE)
     # 카메라 pan (pan_node 가 /lane/pan_target 을 받음). 기계 제한 ±45° → 여유 두고 ±43°
     pan_enable: true

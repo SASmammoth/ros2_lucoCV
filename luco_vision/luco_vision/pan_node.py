@@ -253,7 +253,8 @@ class PanNode(Node):
             # controller: 명령만 보냄. 실제 각도(joint_states)는 joint_state_broadcaster 가 냄
             if (self.sent is None or abs(goal - self.sent) > self.deadband
                     or now - self.sent_t >= self.resend):
-                self.cmd_pub.publish(Float64MultiArray(data=[goal]))
+                # 팔 담당이 팬 관절 방향을 반대로 바꿔 놓아서 명령 부호를 뒤집어 보냄 (2026-12-18 로봇에서 수정)
+                self.cmd_pub.publish(Float64MultiArray(data=[-goal]))
                 self.sent, self.sent_t = goal, now
             self.watchdog(now)
             return
