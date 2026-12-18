@@ -5,7 +5,8 @@
   - 경로 진행 방향과 min_angle (60°) 이상 벌어짐
   - confirm_frames (5) 프레임 연속
 이면 확정. 확정된 뒤에는 관측을 평균해 위치를 다듬는다.
-정지: 로봇 앞끝이 선 gap 앞 → 경로를 "선에서 (front + gap) 앞" 평면에서 자른다 (center_path.plan 의 stop_line).
+정지: lane_path_node.on_finish 가 정지 평면을 "선에서 (rear + gap) 너머" 로 잡는다 (바퀴 뒤끝이 선을 gap 넘음).
+  아래 stop_line() 은 예전 방식(앞끝이 선 gap 앞)으로, 노드에서는 쓰지 않는다.
 """
 from dataclasses import dataclass
 import math

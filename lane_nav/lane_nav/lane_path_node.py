@@ -9,7 +9,7 @@
 상태 (명세 9장)
   IDLE    정지. ~/start → lane_grid_node 출발 가상 벽 → RUN
   RUN     경로를 path_rate 로 갱신. 노란 선 확정 → FINISH
-  FINISH  경로를 노란 선 앞 (바퀴 앞끝 + finish_gap) 에서 자름. 그 자리에 오면 DONE
+  FINISH  경로를 노란 선 너머 (바퀴 뒤끝이 선을 finish_gap 만큼 넘은 곳) 에서 자름. 그 자리에 오면 DONE
   STOP    새는 것 leak_frames 연속 / 경로 < min_path_len 이 short_path_time 지속 / 격자가 sensor_timeout 넘게 안 옴
           → 원인이 사라지고 recover_frames 연속 정상이면 RUN(또는 FINISH) 로 복귀
   DONE    정지 유지. ~/stop 또는 ~/start 로 다시
@@ -67,7 +67,7 @@ class LanePathNode(Node):
         self.short_path_time = p('short_path_time', 1.0).value
         self.sensor_timeout = p('sensor_timeout', 0.5).value
         self.recover_frames = p('recover_frames', 10).value
-        self.finish_gap = p('finish_gap', 0.05).value       # 노란 선 앞 정지 여유 (바퀴 앞끝 기준)
+        self.finish_gap = p('finish_gap', 0.05).value       # 노란 선 너머 정지 여유 (바퀴 뒤끝 기준)
         self.finish_tol = p('finish_tol', 0.05).value       # 남은 경로가 이보다 짧으면 도착 (DONE)
         # 카메라 pan: 경로를 따라 pan_look 앞 점을 본다 (sim_track 에서 135° 코너 통과에 필요)
         self.pan_enable = p('pan_enable', True).value
@@ -182,7 +182,12 @@ class LanePathNode(Node):
         yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
         nv = np.array([math.cos(yaw), math.sin(yaw)])          # 로봇 → 선 (진행 방향)
         mid = np.array([msg.pose.position.x, msg.pose.position.y])
-        self.finish = (mid - nv * (self.fp.front + self.finish_gap), nv)
+        # lane_grid_node 는 매 프레임 "로봇 → 선" 으로 법선 부호를 다시 정한다. 로봇 중심이 선을 넘으면
+        # 부호가 뒤집혀 정지 평면이 선 뒤로 반사되므로, 처음 받은 방향에 맞춘다 (덮어쓰기 전에 비교)
+        if self.finish is not None and nv @ self.finish[1] < 0:
+            nv = -nv
+        # 정지 평면 = 선 너머 (rear + finish_gap): 로봇 중심이 여기 서면 바퀴 뒤끝이 선을 finish_gap 넘음
+        self.finish = (mid + nv * (self.fp.rear + self.finish_gap), nv)
         if self.state == RUN:
             self.set_state(FINISH, '노란 선 확정')
 
@@ -283,7 +288,7 @@ class LanePathNode(Node):
         arrived = r.ok and self.state == FINISH and r.length < self.finish_tol
         if r.reason == 'at_stop_line' or arrived:
             # 정지 위치 도착 (경로 첫 자세가 이미 정지 평면 너머이거나, 남은 경로 < finish_tol)
-            self.set_state(DONE, '노란 선 앞 도착')
+            self.set_state(DONE, '노란 선 너머 도착')
             self.path = None
             self.publish_path(pose)
             self.publish_pan(None)

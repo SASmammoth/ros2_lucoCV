@@ -156,7 +156,7 @@ def plan(walls, known, origin, res, pose, p: PathParams = None, stop_line=None):
 
     walls: (n, n) bool 벽 (틈 잇기 한 것), known: (n, n) bool 본 적 있는 칸
     origin: 격자 왼쪽 아래 odom 좌표, res: 칸 크기, pose: 로봇 odom (x, y, yaw)
-    stop_line: (point_xy, normal_xy) 이면 n·(p − point) ≥ 0 인 곳부터 잘라 냄 (노란 선 앞 정지용)
+    stop_line: (point_xy, normal_xy) 이면 n·(p − point) ≥ 0 인 곳부터 잘라 냄 (노란 선 정지용)
     """
     p = p or PathParams()
     fp = p.footprint
