@@ -41,11 +41,13 @@
       plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
       desired_linear_vel: 0.4           # 2026-12-16 0.15 → 0.4. 급커브는 아래 regulated 로 감속.
                                         # drive_guard 가 바퀴 1.5 rad/s(약 0.17 m/s) 아래 명령은 올림
-      lookahead_dist: 0.35
+      lookahead_dist: 0.35              # use_velocity_scaled_lookahead_dist 가 false 일 때만 씀
+      # lookahead = 속도 × lookahead_time (min~max 로 자름). 급커브에서 감속하면 lookahead 도 짧아짐
+      # (2026-12-18, 90° 코너에서 바깥 선을 넘을 뻔함): 0.4 m/s → 0.4 m, 0.17 m/s 이하 → 0.25 m
       min_lookahead_dist: 0.25
-      max_lookahead_dist: 0.5
-      lookahead_time: 1.5
-      use_velocity_scaled_lookahead_dist: false
+      max_lookahead_dist: 0.4
+      lookahead_time: 1.0
+      use_velocity_scaled_lookahead_dist: true
       use_rotate_to_heading: false
       rotate_to_heading_angular_vel: 0.8
       rotate_to_heading_min_angle: 3.14
@@ -55,12 +57,16 @@
       min_approach_linear_velocity: 0.10
       approach_velocity_scaling_dist: 0.2
       use_regulated_linear_velocity_scaling: true   # 급커브에서 감속
-      regulated_linear_scaling_min_radius: 0.5
-      regulated_linear_scaling_min_speed: 0.10
+      # 반경이 이보다 작으면 v = desired × r / min_radius (2026-12-18 0.5 → 0.9: 더 일찍, 더 많이 감속)
+      regulated_linear_scaling_min_radius: 0.9
+      regulated_linear_scaling_min_speed: 0.17      # drive_guard 가 약 0.17 m/s 아래는 어차피 올림
       use_cost_regulated_linear_velocity_scaling: false
       use_collision_detection: true     # 지역 지도에 층이 생기면(4-2) 충돌 예상 시 멈춤
       max_allowed_time_to_collision_up_to_carrot: 1.0
-      use_fixed_curvature_lookahead: false
+      # 감속용 곡률을 lookahead(0.25~0.4 m) 가 아니라 curvature_lookahead_dist 앞에서 잼
+      # -> 코너에 들어가기 전에 감속 (2026-12-18)
+      use_fixed_curvature_lookahead: true
+      curvature_lookahead_dist: 0.7
       max_robot_pose_search_dist: 3.0
       interpolate_curvature_after_goal: false
 
