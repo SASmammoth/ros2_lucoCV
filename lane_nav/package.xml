@@ -3,7 +3,7 @@
 <package format="3">
   <name>lane_nav</name>
   <version>0.0.0</version>
-  <description>D435 차선 경계 주행: 흰 차선을 costmap 벽으로 넣고 차로 중심선을 따라 노란 선까지 주행</description>
+  <description>D435 차선 경계 주행: 흰 차선을 벽 격자(/lane_grid)로 쌓고 차로 중심 경로(/lane/path)를 RPP 로 따라 노란 선까지 주행</description>
   <maintainer email="hi-mammoth@naver.com">sasmammoth</maintainer>
   <license>TODO: License declaration</license>
 
