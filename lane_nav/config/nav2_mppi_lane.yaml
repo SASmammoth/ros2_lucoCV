@@ -6,7 +6,8 @@
 # 지역 지도 = 흰 선 벽만 (lane_grid_node 의 /lane_grid, 바퀴 외형). 장애물 층 없음 -> 물체를 피하지 않음,
 #   장애물 앞 정지는 /lane/collision_monitor 만 (collision_monitor 가 꺼져 있으면 lane_drive 가 출발 거절).
 #   CostCritic 이 바퀴 외형이 선에 닿는 궤적을 버리고 선에서 먼 쪽을 고름.
-#   크리틱은 실행 중에: ros2 param set /lane_mppi_lane/controller_server LaneFollow.PathAlignCritic.cost_weight 50.0
+#   크리틱은 실행 중에: ros2 param set /lane_mppi_lane/controller_server LaneFollow.PathAlignCritic.cost_weight 80.0
+#   중심 추종 강화 (12-21 시뮬, 90° 코너 반경 0.35~0.4 각 4 번): 최대 옆 오차 2.8~5.4 -> 2.0~4.2 cm, 모두 통과
 #   (예전엔 /lane_mppi 하나를 두 모드가 같이 쓰고 lane_drive 가 격자를 넘겨 줬는데, 모드마다 지도 · 크리틱이
 #    달라야 해서 2026-12-21 제어기를 나눔)
 #
@@ -53,7 +54,7 @@
       iteration_count: 1
       vx_std: 0.2
       vy_std: 0.0
-      wz_std: 0.4
+      wz_std: 0.3                       # 12-21 0.4 -> 0.3: 회전 잡음을 줄여 모서리가 선으로 덜 쓸리게
       vx_max: 0.1                       # 앞(라이다 쪽)은 작은 보정만
       vx_min: -0.4                      # 뒤(카메라 쪽) = 실제 주행 방향, RPP desired_linear_vel 0.4 와 같게
       vy_max: 0.0
@@ -102,7 +103,7 @@
       PathAlignCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 50.0                 # 기본 14. 차선 지도 모드는 중심 추종을 더 세게 (nav2_mppi.yaml 25)
+        cost_weight: 80.0                 # 기본 14. 12-21 50 -> 80 (중심 추종 강화, nav2_mppi.yaml 25)
         max_path_occupancy_ratio: 0.05
         trajectory_point_step: 1          # 기본 4 (궤적 20 단계뿐이라 모든 점)
         threshold_to_consider: 0.3
@@ -111,13 +112,13 @@
       PathFollowCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 20.0                 # 기본 5 (nav2_mppi.yaml 10)
+        cost_weight: 30.0                 # 기본 5. 12-21 20 -> 30 (nav2_mppi.yaml 10)
         offset_from_furthest: 5
         threshold_to_consider: 0.3
       PathAngleCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 5.0                  # 기본 2 (nav2_mppi.yaml 2)
+        cost_weight: 10.0                 # 기본 2. 12-21 5 -> 10 (nav2_mppi.yaml 2)
         offset_from_furthest: 4
         threshold_to_consider: 0.3
         max_angle_to_furthest: 1.0
