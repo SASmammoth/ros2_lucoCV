@@ -20,7 +20,7 @@ class BoxSpec:
     open: bool = False          # 뚜껑 없는 상자
     wall_t: float = 0.005
     floor_t: float = 0.005
-    top_cut: float = 0.0        # 윗면에서 이만큼 아래까지의 점은 버림 (헤진 윗부분, m). arm 카메라만
+    top_cut: float = 0.0        # 윗면에서 이만큼 아래까지의 점은 버림 (헤진 윗부분, m). top_cut 인 카메라만
     divider_h: float = 0.0      # 열린 상자 안 가운데 열십자 칸막이 높이 (안쪽 바닥부터, m). 0 = 없음
     divider_t: float = 0.005    # 칸막이 두께
 

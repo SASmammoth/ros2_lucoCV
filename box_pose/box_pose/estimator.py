@@ -28,6 +28,7 @@ class Box:
     ok: bool
     reason: str
     points: np.ndarray          # 최적화에 쓴 점 (base)
+    camera: str = ''            # 이 결과를 낸 카메라 (head / wrist)
 
     def to_dict(self, floor_z, tol):
         return {
@@ -37,7 +38,7 @@ class Box:
             'corners': corners(self.beta, self.spec, floor_z).round(4).tolist(),
             'rms': float(self.rms), 'n_points': int(self.n_points),
             'score': float(self.score), 'ok': bool(self.ok), 'reason': self.reason,
-            'ambiguous_90': bool(is_square(self.spec, tol)),
+            'ambiguous_90': bool(is_square(self.spec, tol)), 'camera': self.camera,
         }
 
 
@@ -45,12 +46,14 @@ def order_of(spec, tol):
     return 4 if is_square(spec, tol) else 2
 
 
-def estimate_frame(dets, depth, k, T, specs, cloud_params, fit_params, log=None, top_cut=False):
+def estimate_frame(dets, depth, k, T, specs, cloud_params, fit_params, log=None, top_cut=False,
+                   camera=''):
     """
     dets: Detector 결과. specs: {class_id: BoxSpec}. T: base ← camera optical (4×4).
 
     top_cut: True 면 spec.top_cut 만큼 윗부분 점을 버림 (arm 카메라처럼 위에서 내려다볼 때).
     헤드 카메라는 낮아서 키 큰 상자의 위쪽이 안 보이므로 False.
+    camera: 결과(Box.camera)에 적을 카메라 이름.
     """
     boxes = []
     for class_id, score, mask in dets:
@@ -69,7 +72,7 @@ def estimate_frame(dets, depth, k, T, specs, cloud_params, fit_params, log=None,
             continue
         res.beta[2] = normalize(res.beta[2], order_of(spec, fit_params.sym90_tol))
         boxes.append(Box(class_id, spec, score, res.beta, res.rms, res.n_points,
-                         res.ok, res.reason, pts))
+                         res.ok, res.reason, pts, camera))
     return boxes
 
 
@@ -113,7 +116,23 @@ def merge_frames(frames, fit_params, max_pos_std=0.01, max_theta_std_deg=3.0):
         out.append(Box(last.class_id, spec, float(np.median([b.score for b in good])), beta,
                        float(np.median([b.rms for b in good])),
                        int(np.median([b.n_points for b in good])), not reason, reason,
-                       last.points))
+                       last.points, last.camera))
+    return out
+
+
+def merge_cameras(boxes):
+    """
+    여러 카메라의 결과(각각 merge_frames 한 것)에서 같은 상자는 하나만 남김.
+
+    같은 클래스이고 가까운(긴 변의 절반 이내) 것을 같은 상자로 보고 ok → 점 많은 것 → rms 작은 것
+    을 고름 (가까이서 본 손목 카메라가 보통 점이 많음. 점은 max_points 로 잘려 같을 수 있음).
+    """
+    out = []
+    for box in sorted(boxes, key=lambda b: (not b.ok, -b.n_points, b.rms)):
+        near = max(box.spec.L, box.spec.W) / 2
+        if not any(o.class_id == box.class_id
+                   and np.linalg.norm(o.beta[:2] - box.beta[:2]) < near for o in out):
+            out.append(box)
     return out
 
 
@@ -127,5 +146,5 @@ def select_boxes(boxes, class_name=''):
     return sorted(picked, key=lambda b: (not b.ok, -b.score, float(np.hypot(*b.beta[:2]))))
 
 
-__all__ = ['Box', 'BoxSpec', 'CloudParams', 'FitParams', 'estimate_frame', 'merge_frames',
-           'select_boxes']
+__all__ = ['Box', 'BoxSpec', 'CloudParams', 'FitParams', 'estimate_frame', 'merge_cameras',
+           'merge_frames', 'select_boxes']

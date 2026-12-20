@@ -3,6 +3,10 @@
     # model_dir: 생략하면 ~/luco_ws/model/box_openvino_model (LUCO_MODEL_DIR)
     device: "AUTO"
     conf: 0.5
+    # 깊이 카메라. 카메라마다 따로 추정하고 같은 상자는 ok → 점 많은 쪽 하나만.
+    # 영상이 안 들어오는 카메라는 건너뜀 (손목 카메라가 꺼져 있어도 헤드만으로 동작)
+    cameras: ["head", "wrist"]
+    # --- 헤드 카메라 (접두어 없음) ---
     color_topic: "/head/camera/color/image_raw"
     depth_topic: "/head/camera/aligned_depth_to_color/image_raw"
     info_topic: "/head/camera/color/camera_info"
@@ -13,6 +17,14 @@
     # 예전 방식: optical_frame "head_camera_optical_frame" + camera_offset [-0.0325, 0.0, -0.0023]
     optical_frame: ""
     camera_offset: [0.0, 0.0, 0.0]  # optical_frame → 컬러 렌즈 [오른쪽, 아래, 앞] (m)
+    top_cut: false                  # 헤드는 낮아서 30 cm 상자 위쪽이 안 보임
+    # --- 손목(arm) 카메라: 프레임 wrist_d435_* → URDF wrist_camera_link (팔 /joint_states 필요) ---
+    wrist_color_topic: "/wrist/camera/color/image_raw"
+    wrist_depth_topic: "/wrist/camera/aligned_depth_to_color/image_raw"
+    wrist_info_topic: "/wrist/camera/color/camera_info"
+    wrist_optical_frame: ""
+    wrist_camera_offset: [0.0, 0.0, 0.0]
+    wrist_top_cut: true             # 위에서 내려다보므로 box{i}_top_cut 적용
     floor_z: -0.0613                # luco URDF: base_link 는 바닥에서 61.3 mm 위
     depth_scale: 0.001
     max_range: 2.0
@@ -28,14 +40,13 @@
     inlier_dist: 0.02
     min_inlier_ratio: 0.6
     n_frames: 5
-    top_cut_frame_key: "arm"        # 카메라 frame_id 에 이게 있으면 arm 카메라 → box{i}_top_cut 적용
     open_box_drop_inner: true
     publish_markers: true
     debug_period: 0.5               # active + 구독자 있을 때 실시간 디버그 영상 주기 (초). 0 = 추정할 때만
     cloud_stride: 4                 # ~/cloud 컬러 점군 픽셀 간격
     auto_period: 0.0                # >0 이면 이 주기(초)로 자동 추정 (RViz 확인용)
     autostart: true                 # 라이프사이클: true 면 바로 active, false 면 unconfigured 로 대기
-    camera_calib: true              # lane_nav check_camera_pose 보정 파일 사용 (바뀌면 자동으로 다시 읽음)
+    camera_calib: true              # 헤드만: lane_nav check_camera_pose 보정 파일 (바뀌면 다시 읽음)
     # calib_file: 생략하면 ~/.ros/lane_nav/camera_calib.yaml (LANE_NAV_CALIB)
     calib_frame: "base_front"       # mount_correction_deg 의 기준 프레임 (lane_nav)
     # 상자 바깥 치수 [L, W, H] (m). 0 이면 그 상자는 추정하지 않음
@@ -48,6 +59,6 @@
     box1_open: true
     box1_wall_t: 0.005              # 벽 두께 약 5 mm
     box1_floor_t: 0.005             # 바닥 두께 약 5 mm
-    box1_top_cut: 0.05              # 윗부분이 헤져서 위 5 cm 의 점은 버림. arm 카메라일 때만
+    box1_top_cut: 0.05              # 윗부분이 헤져서 위 5 cm 의 점은 버림 (top_cut 인 카메라만)
     box1_divider_h: 0.15            # 안에 가운데 열십자 칸막이 (벽에서 벽까지, 높이 15 cm)
     box1_divider_t: 0.005           # 칸막이 두께 5 mm

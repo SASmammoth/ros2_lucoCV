@@ -4,9 +4,15 @@
 ~/estimate (std_srvs/Trigger) 를 호출하면 새 프레임 n_frames 장을 모아 추정하고
 결과를 응답 message 와 ~/boxes 에 JSON 으로 냄. RViz / 모니터(luco_monitor BOX 화면) 용:
   ~/markers           상자 와이어프레임, 꼭짓점, 쓴 점, 이름 (MarkerArray)
-  ~/cloud             마지막 추정 프레임의 컬러 점군 (PointCloud2 xyz+rgb, base_frame, 구독자가 있을 때만)
+  ~/cloud             마지막 추정 프레임의 컬러 점군, 카메라 전부 합침
+                      (PointCloud2 xyz+rgb, base_frame, 구독자가 있을 때만)
   ~/debug/compressed  헤드 영상 + 검출 박스(마스크 윤곽, 이름, 점수) + 상자 와이어프레임.
                       active 이고 구독자가 있으면 debug_period 마다 최신 영상으로도 냄 (추정 중엔 쉼)
+  ~/wrist/debug/compressed  손목 카메라의 같은 영상 (헤드 말고 다른 카메라는 ~/<이름>/debug/...)
+
+깊이 카메라 여러 대 (cameras 파라미터, 기본 head + wrist): 카메라마다 n_frames 장으로 따로 추정한 뒤
+같은 상자는 ok → 점 많은 쪽 하나만 남김. 영상이 안 들어오는 카메라는 건너뜀.
+헤드는 lane_nav 장착 보정을 쓰고, 손목은 top_cut(헤진 윗부분 버림)을 씀.
   ~/state             라이프사이클 상태 (unconfigured / inactive / active, String, transient local)
 auto_period > 0 이면 그 주기로 스스로 추정 (디버그용).
 
@@ -43,7 +49,8 @@ from .box_fit import BoxSpec, corners, FitParams
 from .camera_calib import APPLIED_TOPIC, CameraCalib, no_correction, parse_applied
 from .cloud import draw_wireframe, EDGES
 from .detector import Detector
-from .estimator import CloudParams, estimate_frame, merge_frames, select_boxes
+from .estimator import (CloudParams, estimate_frame, merge_cameras, merge_frames,
+                        select_boxes)
 from .interface import box_to_msg
 
 
@@ -72,6 +79,31 @@ def tf_to_matrix(tf):
     return T
 
 
+class Camera:
+    """깊이 카메라 하나의 설정과 수집 상태 (토픽, TF 프레임, 최근 영상, 모으는 프레임)."""
+
+    def __init__(self, name, color_topic, depth_topic, info_topic, optical_frame='',
+                 camera_offset=(0.0, 0.0, 0.0), use_calib=False, top_cut=False):
+        self.name = name
+        self.color_topic, self.depth_topic, self.info_topic = color_topic, depth_topic, info_topic
+        self.optical_frame = optical_frame          # 비우면 영상 header.frame_id
+        self.camera_offset = np.array(camera_offset, float)
+        self.use_calib = use_calib                  # lane_nav 장착 보정 (헤드 카메라만)
+        self.top_cut = top_cut                      # box{i}_top_cut 적용 (위에서 보는 손목 카메라)
+        self.k = None
+        self.frames = []
+        self.collecting = False
+        self.enough = threading.Event()
+        self.latest = None                          # 가장 최근 (컬러, 깊이)
+        self.last_rx = -1e9                         # 마지막 영상을 받은 시각 (monotonic)
+        self.subs = []                              # message_filters 구독
+        self.sync = None
+        self.debug_pub = None
+
+    def debug_topic(self):
+        return '~/debug/compressed' if self.name == 'head' else f'~/{self.name}/debug/compressed'
+
+
 class BoxPoseNode(Node):
     """
     라이프사이클 노드. 상태별로 하는 일:
@@ -96,18 +128,14 @@ class BoxPoseNode(Node):
             self.create_subscription(
                 String, APPLIED_TOPIC, self.on_calib_applied,
                 QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-        self.k = None
-        self.frames = []
-        self.collecting = False
+        self.cameras = {}                   # 이름 → Camera (configure 에서 만듦)
         self.active = False
         self.lc_state = 'unconfigured'      # 응답 메시지용 (unconfigured / inactive / active)
         # 상태 알림 (모니터가 상자 단계 화면으로 바꿈). configure 와 상관없이 항상 있음
         self.state_pub = self.create_publisher(
             String, '~/state', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.set_lc('unconfigured')
-        self.latest = None                  # 가장 최근 (컬러, 깊이) — 실시간 디버그 영상용
         self.lock = threading.Lock()
-        self.enough = threading.Event()
         self.run_lock = threading.Lock()    # ~/get_pose(refresh) 와 타이머가 동시에 추정하지 않게
         self.last = None                    # 최근 추정 (stamp, boxes, n_frames). 없으면 None
         self.tf_buffer = None
@@ -115,7 +143,6 @@ class BoxPoseNode(Node):
         self.tf_listener = None
         self.pubs = []                      # configure 에서 만들고 cleanup 에서 없앰
         self.io = []                        # 활성일 때만 있는 구독·타이머
-        self._subs = []                     # message_filters 구독
 
         self.sensor_group = MutuallyExclusiveCallbackGroup()
         self.work_group = MutuallyExclusiveCallbackGroup()
@@ -144,16 +171,8 @@ class BoxPoseNode(Node):
             os.environ.get('LUCO_MODEL_DIR', '~/luco_ws/model'), 'box_openvino_model'))
         self.device = p('device', 'AUTO')
         self.conf = p('conf', 0.5)
-        self.color_topic = p('color_topic', '/head/camera/color/image_raw')
-        self.depth_topic = p('depth_topic', '/head/camera/aligned_depth_to_color/image_raw')
-        self.info_topic = p('info_topic', '/head/camera/color/camera_info')
         self.base_frame = p('base_frame', 'base_link')
-        # 카메라 프레임. 비우면 영상 header.frame_id (드라이버 컬러 optical, 예 head_d435_color_optical_frame).
-        # 드라이버 TF 는 luco_vision/camera_frames.py 의 정적 TF 로 URDF head_camera_link 에 붙어 있음
-        self.optical_frame = p('optical_frame', '')
-        # optical_frame 원점에서 컬러 렌즈까지 (optical 좌표: 오른쪽, 아래, 앞, m).
-        # 드라이버 프레임을 쓰면 0. URDF head_camera_optical_frame 을 쓸 때만 [-0.0325, 0.0, -0.0023]
-        self.camera_offset = np.array(p('camera_offset', [0.0, 0.0, 0.0]), float)
+        self.camera_names = [str(c) for c in p('cameras', ['head', 'wrist'])]
         self.qos = (QoSProfile(depth=2, reliability=ReliabilityPolicy.RELIABLE)
                     if p('qos_reliable', True) else qos_profile_sensor_data)
 
@@ -169,8 +188,6 @@ class BoxPoseNode(Node):
             min_inlier_ratio=p('min_inlier_ratio', 0.6),
             open_box_drop_inner=p('open_box_drop_inner', True))
         self.n_frames = p('n_frames', 5)
-        # 카메라 프레임 이름에 이 문자열이 있으면 arm 카메라로 보고 box{i}_top_cut 적용. 비우면 안 씀
-        self.top_cut_frame_key = p('top_cut_frame_key', 'arm')
         self.publish_markers = p('publish_markers', True)
         # 실시간 디버그 영상 주기 (초). 0 이면 추정할 때만. 구독자가 있을 때만 검출을 돌림
         self.debug_period = p('debug_period', 0.5)
@@ -181,6 +198,26 @@ class BoxPoseNode(Node):
         self.calib_file = p('calib_file', os.environ.get(
             'LANE_NAV_CALIB', '~/.ros/lane_nav/camera_calib.yaml'))
         self.calib_frame = p('calib_frame', 'base_front')  # mount 보정의 기준 프레임 (lane_nav)
+
+        # 카메라별 설정. 헤드는 접두어 없이(예전 이름 그대로), 그 밖은 '<이름>_' 접두어.
+        #   optical_frame: 비우면 영상 header.frame_id (드라이버 컬러 optical,
+        #     예 head_d435_color_optical_frame). 드라이버 TF 는 luco_vision/camera_frames.py 의
+        #     정적 TF 로 URDF *_camera_link 에 붙어 있음
+        #   camera_offset: optical_frame 원점에서 컬러 렌즈까지 (optical 좌표: 오른쪽, 아래, 앞, m).
+        #     드라이버 프레임을 쓰면 0. URDF head_camera_optical_frame 을 쓸 때만 [-0.0325, 0.0, -0.0023]
+        #   top_cut: box{i}_top_cut 적용 (위에서 내려다보는 손목 카메라만 기본 true)
+        self.camera_params = {}
+        for name in self.camera_names:
+            pre = '' if name == 'head' else f'{name}_'
+            ns = f'/{name}/camera'
+            self.camera_params[name] = dict(
+                color_topic=p(f'{pre}color_topic', f'{ns}/color/image_raw'),
+                depth_topic=p(f'{pre}depth_topic', f'{ns}/aligned_depth_to_color/image_raw'),
+                info_topic=p(f'{pre}info_topic', f'{ns}/color/camera_info'),
+                optical_frame=p(f'{pre}optical_frame', ''),
+                camera_offset=list(p(f'{pre}camera_offset', [0.0, 0.0, 0.0])),
+                use_calib=name == 'head',
+                top_cut=bool(p(f'{pre}top_cut', name != 'head')))
 
         self.box_params = []
         for i, (name, is_open) in enumerate((('00_supply_box', False), ('01_victim_box', True))):
@@ -211,11 +248,17 @@ class BoxPoseNode(Node):
         except (SystemExit, Exception) as e:     # 모델 폴더 없음, openvino 없음 등
             self.get_logger().error(f'모델 로드 실패: {e}')
             return TransitionCallbackReturn.FAILURE
+        if not self.camera_params:
+            self.get_logger().error('카메라가 없음: cameras 파라미터')
+            return TransitionCallbackReturn.FAILURE
+        self.cameras = {name: Camera(name, **kw) for name, kw in self.camera_params.items()}
         self.pubs = [self.create_publisher(String, '~/boxes', 1),
                      self.create_publisher(MarkerArray, '~/markers', 1),
-                     self.create_publisher(CompressedImage, '~/debug/compressed', 1),
                      self.create_publisher(PointCloud2, '~/cloud', 1)]
-        self.result_pub, self.marker_pub, self.debug_pub, self.cloud_pub = self.pubs
+        self.result_pub, self.marker_pub, self.cloud_pub = self.pubs
+        for cam in self.cameras.values():
+            cam.debug_pub = self.create_publisher(CompressedImage, cam.debug_topic(), 1)
+            self.pubs.append(cam.debug_pub)
         self.calib = self.make_calib()
         self.set_lc('inactive')
         self.get_logger().info(f'configure: {[s.name for s in self.specs.values()]}, 모델 로드됨')
@@ -227,16 +270,18 @@ class BoxPoseNode(Node):
         self.open_io()
         self.active = True
         self.set_lc('active')
+        cams = ', '.join(
+            f'{c.name}({c.color_topic} + depth, TF {c.optical_frame or "영상 frame_id"}'
+            + (', top_cut' if c.top_cut else '') + ')' for c in self.cameras.values())
         self.get_logger().info(
-            f'활성: 구독 {self.color_topic} + depth, 카메라 TF {self.optical_frame or "영상 frame_id"}, '
-            f'서비스 ~/estimate, ~/get_pose'
+            f'활성: 카메라 {cams}, 서비스 ~/estimate, ~/get_pose'
             + (f', {self.auto_period}s 마다 자동 추정' if self.auto_period > 0 else ''))
         return TransitionCallbackReturn.SUCCESS
 
     def on_deactivate(self, state: State) -> TransitionCallbackReturn:
         """active → inactive: 구독을 끊어 CPU 를 쉼. 진행 중인 추정은 실패로 끝남."""
         self.active = False
-        self.enough.set()                   # 영상을 기다리던 추정 스레드를 깨움
+        self.wake()                         # 영상을 기다리던 추정 스레드를 깨움
         self.close_io()
         self.set_lc('inactive')
         self.get_logger().info('비활성: 카메라·TF 구독 끊음')
@@ -250,11 +295,16 @@ class BoxPoseNode(Node):
 
     def on_shutdown(self, state: State) -> TransitionCallbackReturn:
         self.active = False
-        self.enough.set()
+        self.wake()
         self.close_io()
         self.release()
         self.set_lc('finalized')
         return TransitionCallbackReturn.SUCCESS
+
+    def wake(self):
+        """영상을 기다리는 추정 스레드를 깨움."""
+        for cam in self.cameras.values():
+            cam.enough.set()
 
     def set_lc(self, state):
         self.lc_state = state
@@ -292,26 +342,29 @@ class BoxPoseNode(Node):
     def open_io(self):
         if self.io:
             return
-        self.k = None
         self.R_base_mount = None            # base_frame ← calib_frame 회전 (처음 쓸 때 TF 로)
         self.tf_buffer = Buffer()
         # TF 는 전용 노드+스레드로 받음 (추정 중에도 계속 갱신되도록)
         self.tf_node = rclpy.create_node('box_pose_tf', use_global_arguments=False)
         self.tf_listener = TransformListener(self.tf_buffer, self.tf_node, spin_thread=True)
-        self.io = [self.create_subscription(CameraInfo, self.info_topic, self.on_info, self.qos,
-                                            callback_group=self.sensor_group)]
+        self.io = []
+        for cam in self.cameras.values():
+            cam.k, cam.latest, cam.last_rx = None, None, -1e9
+            self.io.append(self.create_subscription(
+                CameraInfo, cam.info_topic, lambda msg, c=cam: self.on_info(c, msg), self.qos,
+                callback_group=self.sensor_group))
+            cam.subs = [message_filters.Subscriber(self, Image, t, qos_profile=self.qos,
+                                                   callback_group=self.sensor_group)
+                        for t in (cam.color_topic, cam.depth_topic)]
+            cam.sync = message_filters.ApproximateTimeSynchronizer(cam.subs, queue_size=5,
+                                                                   slop=0.03)
+            cam.sync.registerCallback(lambda c, d, cam=cam: self.on_images(cam, c, d))
         if self.auto_period > 0:
             self.io.append(self.create_timer(self.auto_period, self.run,
                                              callback_group=self.work_group))
         if self.debug_period > 0:
             self.io.append(self.create_timer(self.debug_period, self.live_debug,
                                              callback_group=self.debug_group))
-        self._subs = [message_filters.Subscriber(self, Image, t, qos_profile=self.qos,
-                                                 callback_group=self.sensor_group)
-                      for t in (self.color_topic, self.depth_topic)]
-        self.sync = message_filters.ApproximateTimeSynchronizer(self._subs, queue_size=5,
-                                                                slop=0.03)
-        self.sync.registerCallback(self.on_images)
 
     def close_io(self):
         for x in self.io:
@@ -319,10 +372,11 @@ class BoxPoseNode(Node):
                 self.destroy_timer(x)
             else:
                 self.destroy_subscription(x)
-        for s in self._subs:
-            self.destroy_subscription(s.sub)
-        self.io, self._subs = [], []
-        self.latest = None
+        for cam in self.cameras.values():
+            for s in cam.subs:
+                self.destroy_subscription(s.sub)
+            cam.subs, cam.sync, cam.latest = [], None, None
+        self.io = []
         if self.tf_listener is not None:
             self.tf_listener.executor.shutdown()
             self.tf_node.destroy_node()
@@ -334,24 +388,27 @@ class BoxPoseNode(Node):
         for pub in self.pubs:
             self.destroy_publisher(pub)
         self.pubs = []
+        for cam in self.cameras.values():
+            cam.debug_pub = None
         self.last = None
 
     def inactive_message(self):
         need = 'configure → activate' if self.lc_state == 'unconfigured' else 'activate'
         return f'비활성 ({self.lc_state}): {need} 한 뒤 호출'
 
-    def on_info(self, msg):
-        self.k = (msg.k[0], msg.k[4], msg.k[2], msg.k[5])
+    def on_info(self, cam, msg):
+        cam.k = (msg.k[0], msg.k[4], msg.k[2], msg.k[5])
 
-    def on_images(self, color_msg, depth_msg):
+    def on_images(self, cam, color_msg, depth_msg):
         with self.lock:
-            self.latest = (color_msg, depth_msg)
-            if not self.collecting:
+            cam.latest = (color_msg, depth_msg)
+            cam.last_rx = time.monotonic()
+            if not cam.collecting:
                 return
-            self.frames.append((color_msg, depth_msg))
-            if len(self.frames) >= self.n_frames:
-                self.collecting = False
-                self.enough.set()
+            cam.frames.append((color_msg, depth_msg))
+            if len(cam.frames) >= self.n_frames:
+                cam.collecting = False
+                cam.enough.set()
 
     def on_estimate(self, request, response):
         response.success, response.message = self.run()
@@ -394,38 +451,51 @@ class BoxPoseNode(Node):
             b = response.box
             response.success = b.ok
             response.message = (f'{b.class_name} x={b.x:+.3f} y={b.y:+.3f} '
-                                f'th={np.rad2deg(b.th):+.1f}deg'
+                                f'th={np.rad2deg(b.th):+.1f}deg [{picked[0].camera}]'
                                 + ('' if b.ok else f' NG: {b.reason}'))
         return response
 
-    def collect(self, timeout=5.0):
-        """요청 이후에 들어온 프레임 n_frames 장."""
-        with self.lock:
-            self.frames, self.collecting = [], True
-            self.enough.clear()
-        self.enough.wait(timeout)
-        with self.lock:
-            self.collecting = False
-            return list(self.frames)
+    def collect(self, timeout=5.0, alive=2.0):
+        """
+        요청 이후에 들어온 프레임 n_frames 장, 카메라별 {이름: [(컬러, 깊이), ...]}.
 
-    def lookup(self, header):
-        """base ← 컬러 렌즈 4x4 (영상 frame_id 또는 optical_frame 의 TF + camera_offset + 장착 보정)."""
+        최근 alive 초 안에 영상이 들어온 카메라만 기다림 (꺼진 카메라 때문에 timeout 만큼 늦지 않게).
+        그런 카메라가 하나도 없으면 전부 기다림 (막 켜진 경우).
+        """
+        now = time.monotonic()
+        cams = [c for c in self.cameras.values() if now - c.last_rx < alive]
+        cams = cams or list(self.cameras.values())
+        with self.lock:
+            for cam in cams:
+                cam.frames, cam.collecting = [], True
+                cam.enough.clear()
+        deadline = now + timeout
+        for cam in cams:
+            cam.enough.wait(max(0.0, deadline - time.monotonic()))
+        with self.lock:
+            out = {}
+            for cam in cams:
+                cam.collecting = False
+                out[cam.name] = list(cam.frames)
+            return out
+
+    def lookup(self, cam, header):
+        """
+        base ← 컬러 렌즈 4x4 (영상 frame_id 또는 optical_frame 의 TF + camera_offset + 장착 보정).
+
+        장착 보정(lane_nav)은 헤드 카메라만. 손목 카메라는 팔 관절 TF(/joint_states)가 있어야 함.
+        """
         tf = self.tf_buffer.lookup_transform(
-            self.base_frame, self.optical_frame or header.frame_id, Time.from_msg(header.stamp),
+            self.base_frame, cam.optical_frame or header.frame_id, Time.from_msg(header.stamp),
             timeout=Duration(seconds=0.2))
         T = tf_to_matrix(tf)
-        if self.calib is None or self.tf_calib:
-            return no_correction(T, self.camera_offset)
+        if not cam.use_calib or self.calib is None or self.tf_calib:
+            return no_correction(T, cam.camera_offset)
         if self.R_base_mount is None:       # 고정 관계 (base_link ← base_front 는 yaw 180°)
             mount = self.tf_buffer.lookup_transform(
                 self.base_frame, self.calib_frame, Time(), timeout=Duration(seconds=0.2))
             self.R_base_mount = tf_to_matrix(mount)[:3, :3]
-        return self.calib.apply(T, self.camera_offset, self.R_base_mount)
-
-    def is_arm_camera(self, header):
-        """카메라 프레임(optical_frame 또는 영상 frame_id) 이름으로 arm 카메라인지 (top_cut 적용)."""
-        key = self.top_cut_frame_key
-        return bool(key) and key in (self.optical_frame or header.frame_id)
+        return self.calib.apply(T, cam.camera_offset, self.R_base_mount)
 
     def run(self):
         """한 번 추정. (성공 여부, JSON 또는 실패 이유). 결과가 나오면 self.last 갱신."""
@@ -438,51 +508,67 @@ class BoxPoseNode(Node):
         start = time.monotonic()
         if self.calib is not None and self.calib.refresh():   # check_camera_pose 가 새로 저장
             self.get_logger().info(f'카메라 장착 보정 다시 읽음: {self.calib.describe()}')
-        frames = self.collect()
+        collected = self.collect()
         if not self.active:
             return self.fail('추정 중에 비활성으로 바뀜')
-        if not frames or self.k is None:
-            return self.fail('영상 또는 camera_info 가 안 들어옴')
-        results, errors = [], []
-        dets = []
-        for color_msg, depth_msg in frames:
-            try:
-                T = self.lookup(color_msg.header)
-                depth = depth_to_array(depth_msg)
-            except (TransformException, ValueError) as e:
-                errors.append(str(e))
+        found, errors, shown = [], [], []   # shown: 카메라별 마지막 (프레임, T, k, 검출)
+        n_used, stamp = 0, None
+        for name, frames in collected.items():
+            cam = self.cameras[name]
+            if not frames or cam.k is None:
+                errors.append(f'{name}: 영상 또는 camera_info 가 안 들어옴')
                 continue
-            img = color_to_bgr(color_msg)
-            if depth.shape != img.shape[:2]:
-                errors.append('depth 크기가 컬러와 다름: align_depth 확인')
+            results = []
+            for color_msg, depth_msg in frames:
+                try:
+                    T = self.lookup(cam, color_msg.header)
+                    depth = depth_to_array(depth_msg)
+                except (TransformException, ValueError) as e:
+                    errors.append(f'{name}: {e}')
+                    continue
+                img = color_to_bgr(color_msg)
+                if depth.shape != img.shape[:2]:
+                    errors.append(f'{name}: depth 크기가 컬러와 다름: align_depth 확인')
+                    continue
+                dets = self.detector(img, self.conf)
+                results.append(estimate_frame(dets, depth, cam.k, T, self.specs,
+                                              self.cloud_params, self.fit_params,
+                                              self.get_logger().info, cam.top_cut, name))
+                last = ((color_msg, depth_msg), T, cam.k, dets)
+            if not results:
                 continue
-            dets = self.detector(img, self.conf)
-            results.append(estimate_frame(dets, depth, self.k, T, self.specs, self.cloud_params,
-                                          self.fit_params, self.get_logger().info,
-                                          self.is_arm_camera(color_msg.header)))
-        if not results:
-            return self.fail(errors[-1])
-        boxes = merge_frames(results, self.fit_params)
+            found += merge_frames(results, self.fit_params)
+            n_used += len(results)
+            shown.append((cam, *last))
+            t = last[0][0].header.stamp
+            if stamp is None or (t.sec, t.nanosec) > (stamp.sec, stamp.nanosec):
+                stamp = t
+        if not shown:
+            return self.fail('; '.join(errors) or '영상 또는 camera_info 가 안 들어옴')
+        for e in errors:
+            self.get_logger().warning(e)
+        boxes = merge_cameras(found)
         for box in boxes:
             if not box.ok:
-                self.get_logger().warning(f'{box.spec.name}: {box.reason}')
-        header = frames[-1][0].header
-        self.last = (header.stamp, boxes, len(results))
+                self.get_logger().warning(f'{box.spec.name} ({box.camera}): {box.reason}')
+        self.last = (stamp, boxes, n_used)
         data = {
             'frame_id': self.base_frame,
-            'stamp': header.stamp.sec + header.stamp.nanosec * 1e-9,
-            'n_frames': len(results),
+            'stamp': stamp.sec + stamp.nanosec * 1e-9,
+            'n_frames': n_used,
+            'cameras': [cam.name for cam, *_ in shown],
             'boxes': [b.to_dict(self.fit_params.floor_z, self.fit_params.sym90_tol)
                       for b in boxes],
         }
         text = json.dumps(data)
         self.result_pub.publish(String(data=text))
         if self.publish_markers:
-            self.marker_pub.publish(self.markers(boxes, header.stamp))
-        self.publish_debug(boxes, frames[-1], T, dets)
-        self.publish_cloud(frames[-1], T)
+            self.marker_pub.publish(self.markers(boxes, stamp))
+        for cam, frame, T, k, dets in shown:
+            self.publish_debug(cam, boxes, frame, T, dets)
+        self.publish_cloud([(frame, T, k) for _, frame, T, k, _ in shown], stamp)
         summary = ', '.join(
-            f'{b.spec.name} x={b.beta[0]:+.3f} y={b.beta[1]:+.3f} '
+            f'{b.spec.name}[{b.camera}] x={b.beta[0]:+.3f} y={b.beta[1]:+.3f} '
             f'th={np.rad2deg(b.beta[2]):+.1f} {"ok" if b.ok else "NG"}' for b in boxes)
         self.get_logger().info(f'{summary or "상자 없음"} ({time.monotonic() - start:.1f}s)')
         return bool(boxes) and all(b.ok for b in boxes), text
@@ -514,7 +600,7 @@ class BoxPoseNode(Node):
             marker(Marker.SPHERE_LIST, i, 'corners', 0.012, color, c)
             marker(Marker.POINTS, i, 'points', 0.003, (1.0, 1.0, 0.0), box.points[::4])
             label = marker(Marker.TEXT_VIEW_FACING, i, 'label', 0.03, color)
-            label.text = box.spec.name
+            label.text = f'{box.spec.name} ({box.camera})' if box.camera else box.spec.name
             label.pose.position.x, label.pose.position.y = map(float, box.beta[:2])
             label.pose.position.z = float(c[:, 2].max() + 0.04)
         return array
@@ -537,71 +623,86 @@ class BoxPoseNode(Node):
                         (255, 255, 255), 1, cv2.LINE_AA)
         return img
 
-    def debug_image(self, color_msg, boxes, T, dets):
+    def debug_image(self, cam, color_msg, boxes, T, dets):
         img = self.draw_dets(color_to_bgr(color_msg), dets)
-        if T is not None and self.k is not None:
+        if T is not None and cam.k is not None:
             for box in boxes:
                 draw_wireframe(img, corners(box.beta, box.spec, self.fit_params.floor_z), T,
-                               self.k, (0, 255, 0) if box.ok else (0, 0, 255))
+                               cam.k, (0, 255, 0) if box.ok else (0, 0, 255))
         msg = CompressedImage(header=color_msg.header, format='jpeg')
         msg.data = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
         return msg
 
-    def publish_debug(self, boxes, frame, T, dets=()):
-        if self.debug_pub.get_subscription_count() == 0:
+    def publish_debug(self, cam, boxes, frame, T, dets=()):
+        if cam.debug_pub.get_subscription_count() == 0:
             return
-        self.debug_pub.publish(self.debug_image(frame[0], boxes, T, dets))
+        cam.debug_pub.publish(self.debug_image(cam, frame[0], boxes, T, dets))
 
     def live_debug(self):
-        """active 이고 디버그 영상 구독자가 있으면 최신 영상에 검출 박스를 그려 냄 (추정 중엔 쉼)."""
-        if not self.active or not self.pubs or self.debug_pub.get_subscription_count() == 0:
+        """active 이고 디버그 영상 구독자가 있는 카메라마다 최신 영상에 검출 박스를 그려 냄 (추정 중엔 쉼)."""
+        if not self.active or not self.pubs:
+            return
+        cams = [c for c in self.cameras.values()
+                if c.debug_pub is not None and c.debug_pub.get_subscription_count() > 0]
+        if not cams:
             return
         if not self.run_lock.acquire(blocking=False):     # 추정 중 (그쪽이 디버그 영상을 냄)
             return
         try:
-            with self.lock:
-                latest, self.latest = self.latest, None
-            if latest is None or self.detector is None:
-                return
-            color_msg = latest[0]
-            img = color_to_bgr(color_msg)
-            dets = self.detector(img, self.conf)
-            boxes = self.last[1] if self.last is not None else []
-            T = None
-            if boxes:
-                try:
-                    T = self.lookup(color_msg.header)
-                except TransformException:
-                    pass
-            self.debug_pub.publish(self.debug_image(color_msg, boxes, T, dets))
+            for cam in cams:
+                with self.lock:
+                    latest, cam.latest = cam.latest, None
+                if latest is None or self.detector is None:
+                    continue
+                color_msg = latest[0]
+                img = color_to_bgr(color_msg)
+                dets = self.detector(img, self.conf)
+                boxes = self.last[1] if self.last is not None else []
+                T = None
+                if boxes:
+                    try:
+                        T = self.lookup(cam, color_msg.header)
+                    except TransformException:
+                        pass
+                cam.debug_pub.publish(self.debug_image(cam, color_msg, boxes, T, dets))
         finally:
             self.run_lock.release()
 
-    def publish_cloud(self, frame, T):
-        """추정에 쓴 마지막 프레임의 컬러 점군 (base_frame, cloud_stride 픽셀 간격, max_range 안)."""
-        if self.cloud_pub.get_subscription_count() == 0 or self.k is None:
-            return
+    def cloud_points(self, frame, T, k):
+        """프레임 하나의 컬러 점 (base 좌표 N×3, rgb uint32). cloud_stride 픽셀 간격, max_range 안."""
         color_msg, depth_msg = frame
-        try:
-            depth = depth_to_array(depth_msg)
-        except ValueError:
-            return
+        depth = depth_to_array(depth_msg)
         img = color_to_bgr(color_msg)
         st = self.cloud_stride
         v, u = np.mgrid[0:depth.shape[0]:st, 0:depth.shape[1]:st]
         z = depth[v, u].astype(np.float64) * self.cloud_params.depth_scale
         ok = (z > 0) & (z <= self.cloud_params.max_range)
         u, v, z = u[ok], v[ok], z[ok]
-        fx, fy, cx, cy = self.k
+        fx, fy, cx, cy = k
         cam = np.stack([(u - cx) * z / fx, (v - cy) * z / fy, z], axis=1)
-        pts = cam @ T[:3, :3].T + T[:3, 3]
         bgr = img[v, u].astype(np.uint32)
-        rgb = (bgr[:, 2] << 16) | (bgr[:, 1] << 8) | bgr[:, 0]
+        return cam @ T[:3, :3].T + T[:3, 3], (bgr[:, 2] << 16) | (bgr[:, 1] << 8) | bgr[:, 0]
+
+    def publish_cloud(self, parts, stamp):
+        """추정에 쓴 카메라별 마지막 프레임의 컬러 점군을 합쳐 냄 (base_frame). parts: [(프레임, T, k)]."""
+        if self.cloud_pub.get_subscription_count() == 0:
+            return
+        pts, rgb = [], []
+        for frame, T, k in parts:
+            try:
+                p, c = self.cloud_points(frame, T, k)
+            except ValueError:
+                continue
+            pts.append(p)
+            rgb.append(c)
+        if not pts:
+            return
+        pts, rgb = np.concatenate(pts), np.concatenate(rgb)
         data = np.empty(len(pts), dtype=[('x', '<f4'), ('y', '<f4'), ('z', '<f4'),
                                          ('rgb', '<u4')])
         data['x'], data['y'], data['z'] = pts[:, 0], pts[:, 1], pts[:, 2]
         data['rgb'] = rgb
-        msg = PointCloud2(header=Header(frame_id=self.base_frame, stamp=color_msg.header.stamp),
+        msg = PointCloud2(header=Header(frame_id=self.base_frame, stamp=stamp),
                           height=1, width=len(data), is_bigendian=False, point_step=16,
                           row_step=16 * len(data), is_dense=True)
         msg.fields = [PointField(name=n, offset=4 * i, datatype=PointField.FLOAT32, count=1)
@@ -624,7 +725,7 @@ def main(args=None):
     finally:
         if node is not None:
             node.active = False
-            node.enough.set()           # 영상을 기다리던 작업 스레드를 바로 깨움
+            node.wake()                 # 영상을 기다리던 작업 스레드를 바로 깨움
         executor.shutdown(timeout_sec=1.0)
         if node is not None and node.tf_listener is not None:
             node.tf_listener.executor.shutdown()
