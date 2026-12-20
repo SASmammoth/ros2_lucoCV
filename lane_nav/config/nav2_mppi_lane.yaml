@@ -28,7 +28,9 @@
     min_x_velocity_threshold: 0.001
     min_y_velocity_threshold: 0.5
     min_theta_velocity_threshold: 0.001
-    failure_tolerance: 0.3
+    # 12-21: 0.3 -> 2.0. 빠듯한 구간(옆 여유 약 2.5 cm)에서 궤적이 전부 선에 닿아 "Optimizer fail" 이 나도
+    # 이 시간 동안 멈춘 채 계속 새로 뽑아 봄 (0.3 이면 약 12 번 뒤 104 -> 카메라 훑기 4.5 초 대기)
+    failure_tolerance: 2.0
     progress_checker_plugins: ["progress_checker"]
     goal_checker_plugins: ["goal_checker"]
     controller_plugins: ["LaneFollow"]  # 이름은 RPP 와 같게 (lane_drive controller_id 그대로)
