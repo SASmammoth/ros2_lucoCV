@@ -11,7 +11,7 @@ pan (카메라 팬)
   node : 출발할 때만 lane_drive 가 pan_node 를 실행 (끝나면 끔). 그동안 lane_drive 가 camera_pan_joint = 0 발행.
          bringup pan_fixed:=false 필요. 팔이 U2D2 를 쥐고 있으면 arm_release_service / arm_acquire_service 로
          풀고 다시 잡는다 (팀 팔 드라이버에 기능이 생기면). 팔 mock 이면 서비스 없이 됨
-controller : rpp (기본, config/nav2_rpp.yaml) / mppi (config/nav2_mppi.yaml). nav2_params:= 로 파일 직접 지정
+controller : 처음 주행 모드 rpp (기본) / mppi / mppi_lane. 실행 중엔 luco_monitor 2D DRIVE 로 (drive.launch.py)
 use_lidar : 기본 false (헤드 깊이만). true 면 라이다 점군(/fastlio2/body_cloud_nav)도 (bringup with_nav:=true 필요)
 
 두 include 는 각각 독립 범위(GroupAction scoped)로: launch 인자는 같은 범위에서 공유돼서, lane_nav.launch.py 의
@@ -33,9 +33,10 @@ def generate_launch_description():
     is_node = PythonExpression(["'true' if '", pan, "' == 'node' else 'false'"])
     return LaunchDescription([
         DeclareLaunchArgument('pan', default_value='none', description='none / node (위 설명)'),
-        DeclareLaunchArgument('controller', default_value='rpp', description='rpp / mppi'),
-        DeclareLaunchArgument('nav2_params', default_value='',
-                              description='Nav2 설정 파일 직접 지정 (비우면 controller 로 고름)'),
+        DeclareLaunchArgument('controller', default_value='rpp',
+                              description='처음 주행 모드: rpp / mppi / mppi_lane'),
+        DeclareLaunchArgument('with_mppi', default_value='true',
+                              description='false: MPPI 제어기를 띄우지 않음 (RPP 만)'),
         DeclareLaunchArgument('use_lidar', default_value='false'),
         DeclareLaunchArgument('arm_release_service', default_value=''),
         DeclareLaunchArgument('arm_acquire_service', default_value=''),
@@ -55,7 +56,7 @@ def generate_launch_description():
             PythonLaunchDescriptionSource(os.path.join(launch_dir, 'drive.launch.py')),
             launch_arguments={'params': os.path.join(config_dir, 'lane_drive.yaml'),
                               'controller': LaunchConfiguration('controller'),
-                              'nav2_params': LaunchConfiguration('nav2_params'),
+                              'with_mppi': LaunchConfiguration('with_mppi'),
                               'use_lidar': LaunchConfiguration('use_lidar'),
                               'pan_mode': pan, 'pan_fixed_publish': is_node,
                               'arm_release_service': LaunchConfiguration('arm_release_service'),

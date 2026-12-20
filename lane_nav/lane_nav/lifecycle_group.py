@@ -5,6 +5,7 @@
 
   set_target('inactive') : 안 만들어졌으면(unconfigured) configure, 활성이면 deactivate
   set_target('active')   : configure → activate
+  set_target('active', only=[이름..]) : 그 노드들만 활성, 나머지는 비활성 (lane_drive: 고른 제어기만)
   tick(now) 를 주기적으로 부른다 (서비스는 비동기, 여기서 기다리지 않음).
   상태는 set_target 할 때 다시 물어본다 (그 사이 노드가 다시 켜졌어도 맞춤). 노드가 늦게 떠도 서비스가 보이면 맞춤.
 """
@@ -36,6 +37,7 @@ class _Item:
         self.get = node.create_client(GetState, f'{name}/get_state')
         self.change = node.create_client(ChangeState, f'{name}/change_state')
         self.state = None           # 마지막으로 안 상태 id (None = 다시 물어봐야 함)
+        self.want = 'inactive'      # 이 노드의 목표 상태
         self.fut = None
         self.kind = ''              # 'get' / 전환 이름
         self.t = 0.0                # 요청 보낸 시각
@@ -49,12 +51,18 @@ class LifecycleGroup:
         self.items = [_Item(node, '/' + n.strip('/')) for n in names if n.strip('/')]
         self.target = 'inactive'
 
-    def set_target(self, target):
-        if target != self.target:
-            self.node.get_logger().info(f'라이프사이클: {", ".join(self.names())} -> {target}')
-        self.target = target
+    def set_target(self, target, only=None):
+        """only: 목표를 줄 노드 이름 목록 (None = 전부). 목록 밖 노드는 비활성."""
+        keep = None if only is None else {'/' + n.strip('/') for n in only}
         for it in self.items:
+            it.want = target if keep is None or it.name in keep else 'inactive'
             it.state, it.error = None, ''       # 다시 물어봄 (누가 밖에서 바꿨을 수도)
+        act = [it.name for it in self.items if it.want == 'active']
+        desc = f'{", ".join(act)} -> active' if act else f'{", ".join(self.names())} -> inactive'
+        if desc != getattr(self, '_last_desc', ''):
+            self.node.get_logger().info(f'라이프사이클: {desc}')
+            self._last_desc = desc
+        self.target = target
 
     def names(self):
         return [it.name for it in self.items]
@@ -65,8 +73,7 @@ class LifecycleGroup:
                 if not (it.get.service_is_ready() and it.change.service_is_ready())]
 
     def done(self):
-        want = TARGET_ID[self.target]
-        return all(it.state == want for it in self.items)
+        return all(it.state == TARGET_ID[it.want] for it in self.items)
 
     def describe(self):
         return ', '.join(f'{it.name.rsplit("/", 1)[-1]}={NAMES.get(it.state, "?")}'
@@ -101,7 +108,7 @@ class LifecycleGroup:
             if it.state is None:
                 it.fut, it.kind, it.t = it.get.call_async(GetState.Request()), 'get', now
                 continue
-            step = next_transition(it.state, self.target)
+            step = next_transition(it.state, it.want)
             if step is None or not it.change.service_is_ready():
                 continue
             req = ChangeState.Request()

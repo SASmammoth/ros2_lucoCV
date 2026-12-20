@@ -1,9 +1,10 @@
-# 차선 주행 Nav2 설정 — RPP (Regulated Pure Pursuit). drive.launch.py controller:=rpp (기본) 이 주입.
+# 차선 주행 Nav2 설정 — RPP (Regulated Pure Pursuit). drive_mode rpp (기본).
 # (luco3dnav 의 params/nav2.yaml 처럼 Nav2 노드 설정만 한 파일에. lane_drive 노드 설정은 lane_drive.yaml)
-# 짝: nav2_mppi.yaml (controller:=mppi). 두 파일은 controller_server(LaneFollow, 주파수)와
-#     inflation_radius 만 다르고 나머지 local_costmap / collision_monitor 는 같음 -> 같이 고칠 것.
+# 짝: nav2_mppi.yaml (/lane_mppi/controller_server). drive.launch.py 가 두 제어기를 같이 띄우고(비활성),
+#     lane_drive 가 출발할 때 drive_mode(rpp / mppi / mppi_lane, GUI 에서 고름)에 맞는 쪽만 활성으로 바꿈.
+#     /lane/collision_monitor (마지막 안전장치, 모든 모드 공통) 설정은 lane_drive.yaml.
 # drive.launch.py 가 /lane 네임스페이스로 띄움 (팀 Nav2 와 이름이 겹치지 않게).
-#   /lane/controller_server (controller_id LaneFollow) + /lane/local_costmap + /lane/collision_monitor
+#   /lane/controller_server (controller_id LaneFollow) + /lane/local_costmap
 # 팀 nav2.yaml 의 FollowPath 와 다른 점:
 #   - allow_reversing: true      카메라 쪽(정면) = base_footprint 뒤쪽 → RPP 기준으로는 후진으로 달림
 #   - use_rotate_to_heading: false  차로 안 제자리 회전 금지 (대각선 0.74 m > 차로 폭, 명세)
@@ -146,42 +147,3 @@
       cost_scaling_factor: 4.0
       inflation_radius: 0.25            # 외형 내접 반경(0.24) 이상 (Nav2 권장)
     always_send_full_costmap: true
-
-# 마지막 안전장치 (팀 nav2.yaml 의 collision_monitor 와 같은 방식). 입력 = 제어기 cmd_vel_raw, 출력 cmd_vel_safe
-# (drive.launch.py 가 cmd_vel_safe 를 cmd_out 으로 리맵). use_lidar:=false(기본)면 launch 가 lidar.enabled: false,
-# STVL observation_sources: depth_mark 로 덮어씀
-/lane/collision_monitor:
-  ros__parameters:
-    enable_stamped_cmd_vel: true
-    base_frame_id: base_footprint
-    odom_frame_id: odom
-    cmd_vel_in_topic: cmd_vel_raw
-    cmd_vel_out_topic: cmd_vel_safe
-    state_topic: collision_monitor_state
-    transform_tolerance: 0.3
-    source_timeout: 1.0
-    base_shift_correction: true
-    stop_pub_timeout: 2.0
-    polygons: ["FootprintApproach"]
-    FootprintApproach:
-      type: "polygon"
-      action_type: "approach"
-      footprint_topic: /lane/local_costmap/published_footprint
-      time_before_collision: 1.2
-      simulation_time_step: 0.1
-      min_points: 4
-      visualize: false
-      enabled: true
-    observation_sources: ["lidar", "depth"]
-    lidar:
-      type: "pointcloud"
-      topic: /fastlio2/body_cloud_nav
-      min_height: 0.15
-      max_height: 0.8
-      enabled: true
-    depth:
-      type: "pointcloud"
-      topic: /lane/obstacles
-      min_height: 0.04
-      max_height: 0.8
-      enabled: true

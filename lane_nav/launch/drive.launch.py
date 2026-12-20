@@ -1,28 +1,37 @@
-"""차선 주행 제어 (4단계): 전용 제어기 + 충돌 감시 + lane_drive. lane_nav.launch.py (인식 + 경로) 와 같이. 로봇 PC.
+"""차선 주행 제어 (4단계): 제어기(RPP + MPPI) + 충돌 감시 + lane_drive. lane_nav.launch.py (인식 + 경로) 와 같이. 로봇 PC.
 
     ros2 launch luco_bringup luco.launch.py with_cameras:=false use_mock_arm:=true pan_fixed:=false
     ros2 launch lane_nav lane_nav.launch.py
-    ros2 launch lane_nav drive.launch.py                         # 제어기 RPP (기본)
-    ros2 launch lane_nav drive.launch.py controller:=mppi        # 제어기 MPPI
+    ros2 launch lane_nav drive.launch.py                         # 처음 모드 RPP (기본)
+    ros2 launch lane_nav drive.launch.py controller:=mppi_lane   # 처음 모드 MPPI + 차선 지도
     ros2 service call /lane_drive/start std_srvs/srv/Trigger      # 출발 (조이스틱을 손에 쥐고: 스틱이 항상 우선)
     ros2 topic echo /lane_drive/status
     ros2 service call /lane_drive/cancel std_srvs/srv/Trigger     # 정지
 
-설정 파일 (luco3dnav navigation.launch.py 의 params_file 처럼 Nav2 설정 파일을 통째로 주입)
-  nav2_params  Nav2 노드(controller_server / local_costmap / collision_monitor). 비우면 controller 로 고름:
-               controller:=rpp -> config/nav2_rpp.yaml, controller:=mppi -> config/nav2_mppi.yaml
-  params       lane_drive 노드 (config/lane_drive.yaml). 제어기와 상관없음 (controller_id LaneFollow 공통)
+주행 모드 (drive_mode, 실행 중에도 바꿈: luco_monitor 2D DRIVE 또는 ros2 param set /lane_drive drive_mode ..)
+  rpp        RPP. 장애물(헤드 깊이 [+ 라이다]) 앞에서 멈춤 (RPP 충돌 예상 + collision_monitor)
+  mppi       MPPI, 회피 없음 (지역 지도 빔). 장애물 앞 정지는 collision_monitor 만
+  mppi_lane  MPPI, 회피 없음 + 지역 지도에 차선 벽(/lane_grid) -> 바퀴가 선에 안 닿는 궤적만
+  주행 중에는 바꿀 수 없고 다음 출발부터. 지금 모드: /lane_drive/drive_mode (String, 마지막 값 유지)
 
-띄우는 것 (/lane 네임스페이스: 팀 Nav2 의 controller_server / collision_monitor 와 겹치지 않게)
-  /lane/controller_server   RPP 또는 MPPI (nav2_params 의 LaneFollow) + 지역 지도 (라이다 + 헤드 깊이)
-  /lane/collision_monitor   마지막 안전장치. 제어기 cmd_vel_raw -> cmd_vel_safe -> cmd_out
-  /lane_drive               /lane/path -> /lane/follow_path, /lane_drive/start·status·cancel
-                            + 라이프사이클 관리: 위 두 노드와 lane_grid_node / lane_path_node 를 켜지면 비활성,
-                              출발할 때 활성, 끝나면 비활성 (nav2 lifecycle_manager 는 안 씀)
+설정 파일 (luco3dnav navigation.launch.py 의 params_file 처럼 Nav2 설정 파일을 통째로 주입)
+  rpp_params   config/nav2_rpp.yaml   /lane/controller_server + /lane/local_costmap
+  mppi_params  config/nav2_mppi.yaml  /lane_mppi/controller_server + /lane_mppi/local_costmap
+  params       config/lane_drive.yaml lane_drive + /lane/collision_monitor (모드 공통)
+
+띄우는 것 (팀 Nav2 의 controller_server / collision_monitor 와 겹치지 않게 /lane, /lane_mppi 네임스페이스)
+  /lane/controller_server       RPP + 지역 지도 (헤드 깊이 [+ 라이다])
+  /lane_mppi/controller_server  MPPI + 지역 지도 (차선 층만, mppi_lane 에서 켬). with_mppi:=false 면 안 띄움
+      두 제어기 모두 명령 -> /lane/cmd_vel_raw. 출발할 때 고른 쪽만 활성 (다른 쪽은 비활성이라 조용함)
+  /lane/collision_monitor       마지막 안전장치. /lane/cmd_vel_raw -> cmd_vel_safe -> cmd_out
+  /lane_drive                   /lane/path -> 고른 제어기의 follow_path, /lane_drive/start·status·cancel
+                                + 라이프사이클 관리: 제어기 / 충돌 감시 / lane_grid_node / lane_path_node 를
+                                  켜지면 비활성, 출발할 때 활성, 끝나면 비활성 (nav2 lifecycle_manager 는 안 씀)
   manage_lane_nodes:=false : lane_grid_node / lane_path_node 는 건드리지 않음 (제어기 / 충돌 감시만)
 
 cmd_out 기본 /drive_guard/cmd_vel (base_footprint 기준이라 front_drive 안 거침).
-use_lidar (기본 false) : 라이다 점군(/fastlio2/body_cloud_nav)을 충돌 감시 / 지역 지도에 쓸지.
+use_collision_monitor:=false 면 MPPI 모드는 장애물에서 멈출 방법이 없어 lane_drive 가 출발을 거절함.
+use_lidar (기본 false) : 라이다 점군(/fastlio2/body_cloud_nav)을 충돌 감시 / RPP 지역 지도에 쓸지.
   2026-12-16: FAST-LIO 가 밀려 점군이 1 초 넘게 늦으면 collision_monitor 가 'invalid source' 로 계속 멈춤
   (188 초에 84 번, 제어기 105) -> 기본은 헤드 깊이(/lane/obstacles)만. 켜려면 use_lidar:=true
 bag 재생으로 시험할 때는 cmd_out:=/lane/cmd_test 처럼 바퀴와 상관없는 토픽으로.
@@ -36,19 +45,22 @@ from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node, SetParameter
 
+MODES = ('rpp', 'mppi', 'mppi_lane')
+
 
 def nodes(context):
     lc = lambda n: LaunchConfiguration(n).perform(context)     # noqa: E731
-    params = lc('params')
-    controller = lc('controller')
-    if controller not in ('rpp', 'mppi'):
-        raise RuntimeError(f"controller:={controller} -> rpp / mppi 중 하나")
-    nav2_params = lc('nav2_params') or os.path.join(
-        get_package_share_directory('lane_nav'), 'config', f'nav2_{controller}.yaml')
+    mode = lc('controller')
+    if mode not in MODES:
+        raise RuntimeError(f'controller:={mode} -> {" / ".join(MODES)} 중 하나')
     use_cm = lc('use_collision_monitor') == 'true'
     use_lidar = lc('use_lidar') == 'true'
+    with_mppi = lc('with_mppi') == 'true'
+    if mode != 'rpp' and not with_mppi:
+        raise RuntimeError(f'controller:={mode} 인데 with_mppi:=false')
     # 노드 이름을 적은 덮어쓰기 파일 (dict 로 넘기면 /** 로 저장돼 yaml 의 노드 이름 값에 밀림)
-    managed = ['lane/controller_server'] + (['lane/collision_monitor'] if use_cm else [])
+    # 제어기는 drive_mode 에 따라 lane_drive 가 고름 (rpp_server / mppi_server). 여기는 공통 노드만
+    managed = ['lane/collision_monitor'] if use_cm else []
     if lc('manage_lane_nodes') == 'true':
         managed += ['lane_grid_node', 'lane_path_node']
     over = (f'/lane/collision_monitor:\n  ros__parameters:\n'
@@ -57,7 +69,10 @@ def nodes(context):
             f'      observation_sources: '
             f'{"lidar_mark lidar_clear depth_mark" if use_lidar else "depth_mark"}\n'
             f'/lane_drive:\n  ros__parameters:\n    wait_start: {lc("wait_start")}\n'
+            f'    drive_mode: {mode}\n'
             f'    managed_nodes: {managed}\n'
+            f'    stop_guard: "{"lane/collision_monitor" if use_cm else ""}"\n'
+            f'    mppi_server: "{"lane_mppi/controller_server" if with_mppi else ""}"\n'
             f'    pan_mode: {lc("pan_mode")}\n'
             f'    pan_fixed_publish: {lc("pan_fixed_publish")}\n'
             f'    arm_release_service: "{lc("arm_release_service")}"\n'
@@ -65,41 +80,51 @@ def nodes(context):
     f = tempfile.NamedTemporaryFile('w', prefix='lane_drive_', suffix='.yaml', delete=False)
     f.write(over)
     f.close()
-    nav2_files = [nav2_params, f.name]      # Nav2 노드: 제어기별 nav2 yaml + launch 덮어쓰기
-    drive_files = [params, f.name]          # lane_drive
+    # 모든 노드에 같은 파일 목록 (노드는 자기 이름 아래 값만 읽음). 뒤 파일이 앞을 덮음
+    files = [lc('rpp_params'), lc('mppi_params'), lc('params'), f.name]
+    cmd_raw = '/lane/cmd_vel_raw' if use_cm else lc('cmd_out')
     out = [
         Node(package='nav2_controller', executable='controller_server', name='controller_server',
-             namespace='lane', output='screen', parameters=nav2_files,
-             remappings=[('cmd_vel', 'cmd_vel_raw' if use_cm else lc('cmd_out'))]),
+             namespace='lane', output='screen', parameters=files,
+             remappings=[('cmd_vel', cmd_raw)]),
         Node(package='lane_nav', executable='lane_drive', name='lane_drive', output='screen',
-             parameters=drive_files),
+             parameters=files),
     ]
+    if with_mppi:
+        out.append(Node(package='nav2_controller', executable='controller_server',
+                        name='controller_server', namespace='lane_mppi', output='screen',
+                        parameters=files, remappings=[('cmd_vel', cmd_raw)]))
     if use_cm:
         out.append(Node(package='nav2_collision_monitor', executable='collision_monitor',
                         name='collision_monitor', namespace='lane', output='screen',
-                        parameters=nav2_files, remappings=[('cmd_vel_safe', lc('cmd_out'))]))
-    print(f'[drive] 제어기 {controller} ({os.path.basename(nav2_params)}), 충돌 감시 {"켬" if use_cm else "끔"}, 라이다 {"씀" if use_lidar else "안 씀"}, '
+                        parameters=files, remappings=[('cmd_vel_safe', lc('cmd_out'))]))
+    print(f'[drive] 처음 모드 {mode}, MPPI 제어기 {"띄움" if with_mppi else "안 띄움"}, '
+          f'충돌 감시 {"켬" if use_cm else "끔"}, 라이다 {"씀" if use_lidar else "안 씀"}, '
           f'명령 -> {lc("cmd_out")}, 팬 {lc("pan_mode")}')
     return out
 
 
 def generate_launch_description():
     share = get_package_share_directory('lane_nav')
+    config = os.path.join(share, 'config')
     return LaunchDescription([
-        DeclareLaunchArgument('params',
-                              default_value=os.path.join(share, 'config', 'lane_drive.yaml'),
-                              description='lane_drive 노드 설정'),
         DeclareLaunchArgument('controller', default_value='rpp',
-                              description='rpp: config/nav2_rpp.yaml / mppi: config/nav2_mppi.yaml'),
-        DeclareLaunchArgument('nav2_params', default_value='',
-                              description='Nav2 설정 파일을 직접 지정 (비우면 controller 로 고름)'),
+                              description='처음 주행 모드: rpp / mppi / mppi_lane (실행 중엔 GUI 로 바꿈)'),
+        DeclareLaunchArgument('with_mppi', default_value='true',
+                              description='false: MPPI 제어기를 띄우지 않음 (RPP 만)'),
+        DeclareLaunchArgument('rpp_params', default_value=os.path.join(config, 'nav2_rpp.yaml'),
+                              description='RPP 제어기 + 지역 지도 (/lane)'),
+        DeclareLaunchArgument('mppi_params', default_value=os.path.join(config, 'nav2_mppi.yaml'),
+                              description='MPPI 제어기 + 지역 지도 (/lane_mppi)'),
+        DeclareLaunchArgument('params', default_value=os.path.join(config, 'lane_drive.yaml'),
+                              description='lane_drive + collision_monitor (모드 공통)'),
         DeclareLaunchArgument('cmd_out', default_value='/drive_guard/cmd_vel',
                               description='최종 속도 명령 (TwistStamped, base_footprint). '
                                           '시험: /lane/cmd_test'),
         DeclareLaunchArgument('use_collision_monitor', default_value='true',
-                              description='false: 제어기 명령을 바로 cmd_out 으로 (4-1 과 같음)'),
+                              description='false: 제어기 명령을 바로 cmd_out 으로 (MPPI 모드는 출발 거절)'),
         DeclareLaunchArgument('use_lidar', default_value='false',
-                              description='true: 라이다 점군도 충돌 감시 / 지역 지도에 (기본은 헤드 깊이만)'),
+                              description='true: 라이다 점군도 충돌 감시 / RPP 지역 지도에 (기본은 헤드 깊이만)'),
         DeclareLaunchArgument('manage_lane_nodes', default_value='true',
                               description='true: lane_drive 가 lane_grid_node / lane_path_node 도 '
                                           '출발할 때 활성, 끝나면 비활성으로'),
