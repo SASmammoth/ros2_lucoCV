@@ -47,7 +47,7 @@
       motion_model: "DiffDrive"
       time_steps: 20                    # 20 x 0.1 = 2 초 앞 (0.4 m/s 면 0.8 m, 카메라가 보는 끝 ~0.93 m)
       model_dt: 0.1
-      batch_size: 1000                  # 기본 2000. 로봇 PC 가 10 Hz 를 못 맞추면 더 줄임
+      batch_size: 2000                  # 12-21: 1000 -> 2000 (90° 회전 끼임, 시뮬 5/5. 계산 2 배: 10 Hz 경고 보면 줄임)
       iteration_count: 1
       vx_std: 0.2
       vy_std: 0.0

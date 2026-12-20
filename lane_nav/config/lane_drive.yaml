@@ -22,6 +22,11 @@
     hold_timeout: 15.0
     retry_delay: 1.0
     clear_time: 3.0                   # 제어기 중단(장애물 등)이 이만큼 없으면 막힘 풀림. 막힘이 hold_timeout 넘으면 실패
+    # 이 중단 코드면 lane_path_node ~/scan 으로 카메라를 좌우 끝까지 훑고 rescan_wait 뒤 다시 (막힐 때마다 rescan_max 번)
+    # 104 = controller patience exceeded (MPPI 가 갈 궤적을 못 찾음, 차선 지도 모드 코너)
+    rescan_codes: [104]
+    rescan_max: 2
+    rescan_wait: 4.5
     flip_yaw: true
     reset_on_finish: true             # 완주(DONE)하면 lane_path_node 정지 + lane_grid_node 격자 초기화
     reset_on_start: true              # 출발할 때(태스크 플래너 포함) 격자 초기화 -> 새 격자 뒤 경로 시작

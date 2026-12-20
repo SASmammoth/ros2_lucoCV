@@ -174,6 +174,9 @@ ros2 topic echo /camera_calib/status
   - 지역 지도(STVL, 1 초 뒤 사라짐) → RPP 가 충돌 예상 시 멈춤. `/lane/collision_monitor` 가 1.2 초 안에 닿을 것
     같으면 감속 · 정지. 막히면 `lane_drive` 는 `stopped:` 로 기다리고, 15 초 넘게 막히면 `failed`.
   - bag + 가짜 고정 장애물: 로봇 앞면 약 15 cm 앞에서 정지, 지나간 뒤 다시 출발.
+- 제어기가 error_code 104(갈 수 있는 궤적 없음, 주로 MPPI 차선 지도 모드 코너)로 멈추면 `lane_drive` 가
+  `lane_path_node` `~/scan` 으로 카메라 팬을 좌우 끝까지 한 번 훑게 하고(약 4 초) 다시 출발한다 (막힐 때마다 2 번까지,
+  `lane_drive.yaml` `rescan_codes` / `rescan_max` / `rescan_wait`, `lane_nav.yaml` `pan_rescan_time`).
 
 ```bash
 ros2 launch luco_bringup luco.launch.py with_cameras:=false use_mock_arm:=true pan_fixed:=false

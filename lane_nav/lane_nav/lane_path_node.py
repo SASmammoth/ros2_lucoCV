@@ -14,7 +14,9 @@
           → 원인이 사라지고 recover_frames 연속 정상이면 RUN(또는 FINISH) 로 복귀
   DONE    정지 유지. ~/stop 또는 ~/start 로 다시
 
-서비스: ~/start, ~/stop (std_srvs/Trigger)
+서비스: ~/start, ~/stop, ~/scan (std_srvs/Trigger)
+  ~/scan : 상태와 상관없이 팬으로 좌우 끝까지 한 번 훑음 (pan_rescan_time 초). lane_drive 가 제어기가
+           104(갈 수 있는 궤적 없음)로 멈추면 부름 -> 격자가 옆 / 코너 출구를 다시 봐서 경로가 바뀜
 
 라이프사이클 노드: 활성일 때만 격자 / TF 를 구독하고 path_rate 로 계산한다. 비활성이 되면 IDLE (팬 0 을 한 번 냄).
   autostart (기본 true) : 켜자마자 activate. lane_stack.launch.py 는 false 로 띄우고 lane_drive 가 켜고 끈다.
@@ -82,6 +84,8 @@ class LanePathNode(Node):
         # 2026-12-16 bag: 90° 가까운 코너에서 출구가 시야(팬 +24°) 밖이라 경로가 짧은 채로 멈춤
         self.pan_scan_after = p('pan_scan_after', 1.5).value
         self.pan_scan_rate = math.radians(p('pan_scan_rate_deg', 45.0).value)   # 훑을 때는 천천히 (흔들림)
+        # ~/scan 한 번에 훑는 시간: 지금 각도 -> 한쪽 끝 -> 반대쪽 끝 (±43°, 45°/s 면 약 3 초) + 여유
+        self.pan_rescan_time = p('pan_rescan_time', 4.0).value
 
         self.state = IDLE
         self.reason = ''
@@ -99,6 +103,7 @@ class LanePathNode(Node):
         self.pan_cmd = 0.0              # 속도 제한을 건 실제 발행 값
         self.stop_since = None          # STOP 에 들어간 시각 (팬 훑기)
         self.scan_dir = 0.0             # 훑는 방향 (+1 / -1, 0 = 안 훑는 중)
+        self.scan_until = 0.0           # ~/scan 으로 훑는 끝 시각 (monotonic)
 
         self.tf_buf = Buffer()
         self.tf_listener = None
@@ -110,6 +115,7 @@ class LanePathNode(Node):
         self.pan_pub = self.create_publisher(Float64, '/lane/pan_target', 1)
         self.create_service(Trigger, '~/start', self.on_start)
         self.create_service(Trigger, '~/stop', self.on_stop)
+        self.create_service(Trigger, '~/scan', self.on_scan)
         self.walls_cli = self.create_client(Trigger, f'/{self.grid_node}/start_walls')
         self.publish_state('대기')
         if self.declare_parameter('autostart', True).value:
@@ -206,7 +212,19 @@ class LanePathNode(Node):
         res.success, res.message = True, '출발 가상 벽 요청, RUN'
         return res
 
+    def on_scan(self, req, res):
+        if not self.active() or not self.pan_enable or self.state in (IDLE, DONE):
+            res.success = False
+            res.message = f'훑지 않음 (상태 {self.state}, pan_enable {self.pan_enable})'
+            return res
+        self.scan_until = time.monotonic() + self.pan_rescan_time
+        self.scan_dir = 0.0             # 마지막 목표 쪽부터
+        self.get_logger().info(f'팬으로 다시 보기: {self.pan_rescan_time:.1f}초 동안 좌우 끝까지')
+        res.success, res.message = True, f'{self.pan_rescan_time:.1f}초 훑기'
+        return res
+
     def on_stop(self, req, res):
+        self.scan_until = 0.0
         self.set_state(IDLE, '수동 정지')
         self.path = None
         res.success, res.message = True, 'IDLE'
@@ -347,6 +365,7 @@ class LanePathNode(Node):
         - STOP 중에는 마지막 목표를 유지 (가운데로 돌리면 코너 출구를 다시 못 봐서 복귀 못 함, 2026-12-16 bag)
         - STOP 이 pan_scan_after 넘게 이어지면 좌우 끝까지 훑는다 (마지막 목표 쪽부터). 로봇은 멈춰 있고
           격자는 본 것을 기억하므로 출구가 한 번 보이면 경로가 살아나 RUN 으로 복귀
+        - ~/scan 을 받으면 pan_rescan_time 동안 상태와 상관없이 같은 방식으로 훑는다
         - IDLE / DONE 이면 가운데. 발행 값은 pan_rate 로 속도 제한
         """
         if not self.pan_enable:
@@ -363,8 +382,13 @@ class LanePathNode(Node):
             yaw = math.atan2(lb[1] - py, lb[0] - px)          # base_front 기준 왼쪽 +
             self.pan_hold = float(np.clip(self.pan_sign * yaw, -self.pan_limit, self.pan_limit))
         goal, rate = self.pan_hold, self.pan_rate
-        if self.state == STOP and self.stop_since is not None and self.pan_scan_after > 0 and \
-                time.monotonic() - self.stop_since > self.pan_scan_after:
+        now = time.monotonic()
+        rescan = now < self.scan_until and self.state not in (IDLE, DONE)
+        long_stop = self.state == STOP and self.stop_since is not None and \
+            self.pan_scan_after > 0 and now - self.stop_since > self.pan_scan_after
+        if not rescan and not long_stop:
+            self.scan_dir = 0.0
+        if rescan or long_stop:
             if self.scan_dir == 0.0:
                 self.scan_dir = 1.0 if self.pan_hold >= 0 else -1.0
             elif abs(self.pan_cmd - self.scan_dir * self.pan_limit) < 1e-3:

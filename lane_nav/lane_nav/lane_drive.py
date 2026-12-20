@@ -27,6 +27,9 @@
       DONE              → 목표 취소, succeeded. reset_on_finish 면 lane_path_node 정지(IDLE)
                           + lane_grid_node 격자 초기화 (벽 / 본 칸 / 출발 벽 / 노란 선): 다음 출발은 처음부터
     제어기가 목표를 거부/중단하면(충돌 예상, 진행 없음) retry_delay 뒤 다시. 중단이 clear_time 동안 없으면 정상으로 봄.
+    중단 코드가 rescan_codes(기본 104 = 제어기가 갈 궤적을 못 찾음, MPPI 차선 지도 코너)면 lane_path_node ~/scan 으로
+    카메라를 좌우 끝까지 훑게 하고 rescan_wait 뒤 다시 (격자가 옆 / 코너 출구를 다시 봐서 경로가 바뀜).
+    한 번 막힐 때 rescan_max 번까지.
     중단이 hold_timeout 넘게 이어지면 실패 (장애물이 비키길 기다림)
 
   팬 (pan_mode)
@@ -111,6 +114,10 @@ class LaneDrive(Node):
         self.hold_timeout = p('hold_timeout', 15.0).value       # lane STOP 이 이만큼 이어지면 실패
         self.retry_delay = p('retry_delay', 1.0).value
         self.clear_time = p('clear_time', 3.0).value         # 이만큼 중단이 없으면 막힘 풀림
+        # 이 중단 코드면 카메라로 다시 보고 재시도 (위 docstring). 104 = controller patience exceeded
+        self.rescan_codes = list(p('rescan_codes', [104]).value)
+        self.rescan_max = p('rescan_max', 2).value
+        self.rescan_wait = p('rescan_wait', 4.5).value   # lane_path_node pan_rescan_time(4) + 여유
         self.flip = p('flip_yaw', True).value
         # 팬 / 팔 (위 docstring)
         self.pan_mode = p('pan_mode', 'none').value
@@ -147,6 +154,8 @@ class LaneDrive(Node):
         self.run_mode = self.drive_mode                  # 이번 주행의 모드 (출발할 때 정함)
         self.path_start = self.create_client(Trigger, f'/{self.path_node}/start')
         self.path_stop = self.create_client(Trigger, f'/{self.path_node}/stop')
+        self.path_scan = self.create_client(Trigger, f'/{self.path_node}/scan')
+        self.rescans = 0                # 지금 막힘에서 훑은 횟수
         self.grid_reset = self.create_client(Trigger, f'/{self.grid_node}/reset')
         self.arm_release = self.create_client(Trigger, arm_rel) if arm_rel else None
         self.arm_acquire = self.create_client(Trigger, arm_acq) if arm_acq else None
@@ -304,6 +313,7 @@ class LaneDrive(Node):
         self.path, self.path_t = None, -1e9
         self.hold_since, self.aborts, self.retry_at = None, 0, 0.0
         self.block_since, self.last_abort = None, -1e9
+        self.rescans = 0
         self.lane_state = ''
         self.run_mode = self.drive_mode             # 이번 주행 동안 고정
         self.mode = PREPARE
@@ -423,7 +433,7 @@ class LaneDrive(Node):
             return
         self.hold_since = None
         if self.block_since is not None and t - self.last_abort > self.clear_time:
-            self.block_since, self.aborts = None, 0      # 한동안 중단 없이 달림 → 막힘 풀림
+            self.block_since, self.aborts, self.rescans = None, 0, 0   # 한동안 중단 없이 → 막힘 풀림
         if t < self.retry_at:
             return
         if t - self.last_send >= 1.0 / self.send_rate:
@@ -586,10 +596,11 @@ class LaneDrive(Node):
             self.aborts = 0                 # 경로 끝 도착: 새 경로가 오면 다시 보냄
         elif r.status == GoalStatus.STATUS_ABORTED:
             res = r.result
-            msg = getattr(res, 'error_msg', '') or f'error_code {getattr(res, "error_code", "?")}'
-            self.on_abort(f'제어기 중단: {msg}')
+            code = getattr(res, 'error_code', None)
+            msg = getattr(res, 'error_msg', '') or f'error_code {code if code is not None else "?"}'
+            self.on_abort(f'제어기 중단: {msg}', code)
 
-    def on_abort(self, why):
+    def on_abort(self, why, code=None):
         self.goal = None
         t = self.now()
         self.aborts += 1
@@ -599,6 +610,14 @@ class LaneDrive(Node):
         self.get_logger().warn(f'{why} ({self.aborts}번째, {blocked:.0f}초째 막힘)')
         if blocked > self.hold_timeout:
             self.end(f'failed: {self.hold_timeout:.0f}초 넘게 막힘 ({why})', warn=True)
+        elif code in self.rescan_codes and self.rescans < self.rescan_max and \
+                self.path_scan.service_is_ready():
+            self.rescans += 1
+            self.path_scan.call_async(Trigger.Request())
+            self.retry_at = self.now() + self.rescan_wait
+            self.get_logger().info(f'카메라로 다시 보기 ({self.rescans}/{self.rescan_max}): '
+                                   f'{self.rescan_wait:.1f}초 뒤 다시 출발')
+            self.status(f'stopped: {why} -> 카메라로 다시 보는 중'[:120])
         else:
             self.retry_at = self.now() + self.retry_delay
             self.status(f'stopped: {why}'[:120])
