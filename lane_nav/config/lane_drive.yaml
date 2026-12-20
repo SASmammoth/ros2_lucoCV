@@ -3,6 +3,7 @@
 #   nav2_rpp.yaml       (/lane/controller_server)            drive_mode rpp
 #   nav2_mppi.yaml      (/lane_mppi/controller_server)       drive_mode mppi       (지도 = 장애물)
 #   nav2_mppi_lane.yaml (/lane_mppi_lane/controller_server)  drive_mode mppi_lane  (지도 = 흰 선 벽)
+#   nav2_mppi_1218.yaml (/lane_mppi_1218/controller_server)  drive_mode mppi_1218  (12-18 MPPI 그대로)
 # drive_mode 는 drive.launch.py controller:= 로 처음 값을 주고, 실행 중엔 GUI(luco_monitor 2D DRIVE) 또는
 #   ros2 param set /lane_drive drive_mode mppi_lane   (주행 중에는 거절, 다음 출발부터)
 
@@ -17,6 +18,8 @@
     mppi_action: /lane_mppi/follow_path
     mppi_lane_server: lane_mppi_lane/controller_server
     mppi_lane_action: /lane_mppi_lane/follow_path
+    mppi_1218_server: lane_mppi_1218/controller_server
+    mppi_1218_action: /lane_mppi_1218/follow_path
     send_rate: 2.0
     path_timeout: 1.0
     hold_timeout: 15.0

@@ -1,0 +1,183 @@
+# 차선 주행 Nav2 설정 — 12-18 처음 MPPI 그대로 (drive_mode mppi_1218, GUI 2D DRIVE "MPPI / 12-18").
+# a885c4b 의 nav2_mppi.yaml 에서 제어기 + 지역 지도를 그대로 가져옴 (값 하나도 안 바꿈, 2026-12-21).
+#   비교용: 12-18 MPPI 가 커브를 RPP / 고친 MPPI 보다 잘 돌았음 (실차).
+#   PathAlignCritic offset_from_furthest 20 (사실상 꺼짐), temperature 0.3, 궤적 1000, retry 1.
+#   지역 지도 = 헤드 깊이 [+ 라이다] 장애물 (STVL), 몸체 외형, inflation 0.45.
+# drive.launch.py 가 /lane_mppi_1218 네임스페이스로 띄움. 명령은 /lane/cmd_vel_raw -> /lane/collision_monitor.
+#   use_lidar:=false(기본)면 launch 가 stvl_layer observation_sources 를 depth_mark 로 덮어씀 (12-18 과 같음).
+# 다른 점은 네임스페이스뿐 (12-18 은 /lane/controller_server 하나를 controller:=mppi 로 바꿔 띄웠음).
+
+/lane_mppi_1218/controller_server:
+  ros__parameters:
+    enable_stamped_cmd_vel: true        # drive_guard 는 TwistStamped
+    odom_topic: /diff_drive_controller/odom
+    controller_frequency: 10.0          # RPP 는 20. model_dt 와 같게 (1 / 10 = 0.1)
+    costmap_update_timeout: 0.30
+    min_x_velocity_threshold: 0.001
+    min_y_velocity_threshold: 0.5
+    min_theta_velocity_threshold: 0.001
+    failure_tolerance: 0.3
+    progress_checker_plugins: ["progress_checker"]
+    goal_checker_plugins: ["goal_checker"]
+    controller_plugins: ["LaneFollow"]  # 이름은 RPP 와 같게 (lane_drive controller_id 그대로)
+    use_realtime_priority: false
+    progress_checker:
+      plugin: "nav2_controller::SimpleProgressChecker"
+      required_movement_radius: 0.15    # drive_guard 가 느리게 출발시킴
+      movement_time_allowance: 8.0
+    goal_checker:
+      plugin: "nav2_controller::SimpleGoalChecker"
+      stateful: true
+      xy_goal_tolerance: 0.04           # lane_path_node finish_tol(0.05) 보다 작게 (nav2_rpp.yaml 설명)
+      yaw_goal_tolerance: 3.15          # 방향은 보지 않음
+    LaneFollow:
+      plugin: "nav2_mppi_controller::MPPIController"
+      motion_model: "DiffDrive"
+      time_steps: 20                    # 20 x 0.1 = 2 초 앞 (0.4 m/s 면 0.8 m, 카메라가 보는 끝 ~0.93 m)
+      model_dt: 0.1
+      batch_size: 1000                  # 기본 2000. 로봇 PC 가 10 Hz 를 못 맞추면 더 줄임
+      iteration_count: 1
+      vx_std: 0.2
+      vy_std: 0.0
+      wz_std: 0.4
+      vx_max: 0.1                       # 앞(라이다 쪽)은 작은 보정만
+      vx_min: -0.4                      # 뒤(카메라 쪽) = 실제 주행 방향, RPP desired_linear_vel 0.4 와 같게
+      vy_max: 0.0
+      wz_max: 1.0
+      ax_max: 1.0
+      ax_min: -1.0
+      ay_max: 0.0
+      az_max: 1.0
+      temperature: 0.3
+      gamma: 0.015
+      visualize: false
+      regenerate_noises: false
+      retry_attempt_limit: 1
+      prune_distance: 1.2               # 2 초 x 0.4 m/s 보다 길게
+      transform_tolerance: 0.3
+      enforce_path_inversion: false
+      critics: ["ConstraintCritic", "CostCritic", "GoalCritic", "PathAlignCritic",
+                "PathFollowCritic", "PathAngleCritic"]
+      ConstraintCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 4.0
+      CostCritic:                       # 지역 지도(STVL + inflation) 비용
+        enabled: true
+        cost_power: 1
+        cost_weight: 3.81
+        critical_cost: 300.0
+        consider_footprint: true
+        collision_cost: 1000000.0
+        near_goal_distance: 0.5
+        trajectory_point_step: 2
+      # 경로는 lane_drive 가 계속 새로 보내고 끝이 늘 ~1 m 앞 -> 기본 threshold(1.4 m)면 경로 따라가기가 늘 꺼짐.
+      # 그래서 goal / path 크리틱의 threshold_to_consider 를 짧게 (정지 위치 직전에서만 GoalCritic)
+      GoalCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 5.0
+        threshold_to_consider: 0.3
+      PathAlignCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 14.0
+        max_path_occupancy_ratio: 0.05
+        trajectory_point_step: 4
+        threshold_to_consider: 0.3
+        offset_from_furthest: 20
+        use_path_orientations: true     # 경로 자세(뒤집힌 yaw)까지 맞춤 -> 후진
+      PathFollowCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 5.0
+        offset_from_furthest: 5
+        threshold_to_consider: 0.3
+      PathAngleCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 2.0
+        offset_from_furthest: 4
+        threshold_to_consider: 0.3
+        max_angle_to_furthest: 1.0
+        mode: 2                         # 0 앞 선호 / 1 방향 무관 / 2 경로 자세를 따름 (= 후진)
+
+/lane_mppi_1218/local_costmap/local_costmap:
+  ros__parameters:
+    transform_tolerance: 0.3
+    update_frequency: 5.0
+    publish_frequency: 2.0
+    global_frame: odom                  # lane_nav 의 odom_frame 과 같게
+    robot_base_frame: base_footprint
+    rolling_window: true
+    width: 3
+    height: 3
+    resolution: 0.02                    # /lane_grid 와 같게
+    # 몸체 외형 (팀 nav2.yaml 과 같음. +x = 라이다 쪽, 카메라 쪽은 -0.37)
+    footprint: "[[0.31, 0.23], [0.31, -0.23], [-0.37, -0.23], [-0.37, 0.23]]"
+    plugins: ["stvl_layer", "inflation_layer"]
+    # STVL: 칸(voxel)이 voxel_decay 초 뒤 저절로 사라짐 (헤드 깊이는 지울 방법이 없어 시간으로만 지움)
+    stvl_layer:
+      plugin: "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
+      enabled: true
+      voxel_decay: 1.0
+      decay_model: 0                    # 0 = 선형
+      voxel_size: 0.05
+      track_unknown_space: true
+      mark_threshold: 0
+      update_footprint_enabled: true
+      combination_method: 1
+      origin_z: 0.0
+      publish_voxel_map: false
+      transform_tolerance: 0.3
+      mapping_mode: false
+      map_save_duration: 60.0
+      observation_sources: lidar_mark lidar_clear depth_mark
+      lidar_mark:                       # 팀 nav2.yaml 과 같은 점군 (몸체 + 0.2 m 상자 안 점 제거됨)
+        data_type: PointCloud2
+        topic: /fastlio2/body_cloud_nav
+        sensor_frame: velodyne
+        marking: true
+        clearing: false
+        obstacle_range: 3.0
+        min_obstacle_height: 0.2
+        max_obstacle_height: 0.65
+        expected_update_rate: 0.0
+        observation_persistence: 0.0
+        inf_is_valid: false
+        filter: "passthrough"
+        voxel_min_points: 0
+        clear_after_reading: true
+      lidar_clear:
+        enabled: true
+        data_type: PointCloud2
+        topic: /fastlio2/body_cloud_nav
+        sensor_frame: velodyne
+        marking: false
+        clearing: true
+        min_z: 0.5
+        max_z: 5.0
+        vertical_fov_angle: 0.523
+        vertical_fov_padding: 0.05
+        horizontal_fov_angle: 6.29
+        decay_acceleration: 5.0
+        model_type: 1
+      depth_mark:                       # lane_grid_node 가 헤드 깊이에서 고른 바닥 위 점 (base_front)
+        data_type: PointCloud2
+        topic: /lane/obstacles
+        marking: true
+        clearing: false
+        obstacle_range: 2.0
+        min_obstacle_height: 0.0        # 이미 바닥 위 6 cm 이상만
+        max_obstacle_height: 0.8
+        expected_update_rate: 0.0
+        observation_persistence: 0.0
+        inf_is_valid: false
+        filter: "passthrough"
+        voxel_min_points: 0
+        clear_after_reading: true
+    inflation_layer:
+      plugin: "nav2_costmap_2d::InflationLayer"
+      cost_scaling_factor: 4.0
+      inflation_radius: 0.45            # MPPI CostCritic: 외접 반경(0.45) 이상이어야 빠름 (RPP 는 0.25)
+    always_send_full_costmap: true

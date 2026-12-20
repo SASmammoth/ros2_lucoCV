@@ -12,18 +12,21 @@
   rpp        RPP. 장애물(헤드 깊이 [+ 라이다]) 앞에서 멈춤 (RPP 충돌 예상 + collision_monitor)
   mppi       MPPI, 지역 지도 = 장애물 (12-18 지도). 장애물 비용이 차로 안에 붙잡아 줌. 정지는 collision_monitor
   mppi_lane  MPPI, 지역 지도 = 흰 선 벽(/lane_grid) -> 바퀴가 선에 안 닿는 궤적만. 장애물 회피 없음
+  mppi_1218  12-18 처음 MPPI 그대로 (크리틱 · 지도 모두, 비교용)
   주행 중에는 바꿀 수 없고 다음 출발부터. 지금 모드: /lane_drive/drive_mode (String, 마지막 값 유지)
 
 설정 파일 (luco3dnav navigation.launch.py 의 params_file 처럼 Nav2 설정 파일을 통째로 주입)
   rpp_params        config/nav2_rpp.yaml        /lane/controller_server + /lane/local_costmap
   mppi_params       config/nav2_mppi.yaml       /lane_mppi/controller_server + 지역 지도
   mppi_lane_params  config/nav2_mppi_lane.yaml  /lane_mppi_lane/controller_server + 지역 지도
+  mppi_1218_params  config/nav2_mppi_1218.yaml  /lane_mppi_1218/controller_server + 지역 지도
   params       config/lane_drive.yaml lane_drive + /lane/collision_monitor (모드 공통)
 
 띄우는 것 (팀 Nav2 의 controller_server / collision_monitor 와 겹치지 않게 /lane, /lane_mppi 네임스페이스)
   /lane/controller_server       RPP + 지역 지도 (헤드 깊이 [+ 라이다])
   /lane_mppi/controller_server       MPPI + 지역 지도 (장애물)     } with_mppi:=false 면 안 띄움
   /lane_mppi_lane/controller_server  MPPI + 지역 지도 (흰 선 벽)   }
+  /lane_mppi_1218/controller_server  12-18 MPPI 그대로              }
       세 제어기 모두 명령 -> /lane/cmd_vel_raw. 출발할 때 고른 것만 활성 (나머지는 비활성이라 조용함)
   /lane/collision_monitor       마지막 안전장치. /lane/cmd_vel_raw -> cmd_vel_safe -> cmd_out
   /lane_drive                   /lane/path -> 고른 제어기의 follow_path, /lane_drive/start·status·cancel
@@ -47,7 +50,7 @@ from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node, SetParameter
 
-MODES = ('rpp', 'mppi', 'mppi_lane')
+MODES = ('rpp', 'mppi', 'mppi_lane', 'mppi_1218')
 
 
 def nodes(context):
@@ -71,13 +74,15 @@ def nodes(context):
             + ''.join(f'{cm}:\n  ros__parameters:\n    stvl_layer:\n'
                       f'      observation_sources: {sources}\n'
                       for cm in ('/lane/local_costmap/local_costmap',
-                                 '/lane_mppi/local_costmap/local_costmap')) +
+                                 '/lane_mppi/local_costmap/local_costmap',
+                                 '/lane_mppi_1218/local_costmap/local_costmap')) +
             f'/lane_drive:\n  ros__parameters:\n    wait_start: {lc("wait_start")}\n'
             f'    drive_mode: {mode}\n'
             f'    managed_nodes: {managed}\n'
             f'    stop_guard: "{"lane/collision_monitor" if use_cm else ""}"\n'
             f'    mppi_server: "{"lane_mppi/controller_server" if with_mppi else ""}"\n'
             f'    mppi_lane_server: "{"lane_mppi_lane/controller_server" if with_mppi else ""}"\n'
+            f'    mppi_1218_server: "{"lane_mppi_1218/controller_server" if with_mppi else ""}"\n'
             f'    pan_mode: {lc("pan_mode")}\n'
             f'    pan_fixed_publish: {lc("pan_fixed_publish")}\n'
             f'    arm_release_service: "{lc("arm_release_service")}"\n'
@@ -86,7 +91,8 @@ def nodes(context):
     f.write(over)
     f.close()
     # 모든 노드에 같은 파일 목록 (노드는 자기 이름 아래 값만 읽음). 뒤 파일이 앞을 덮음
-    files = [lc('rpp_params'), lc('mppi_params'), lc('mppi_lane_params'), lc('params'), f.name]
+    files = [lc('rpp_params'), lc('mppi_params'), lc('mppi_lane_params'), lc('mppi_1218_params'),
+             lc('params'), f.name]
     cmd_raw = '/lane/cmd_vel_raw' if use_cm else lc('cmd_out')
     out = [
         Node(package='nav2_controller', executable='controller_server', name='controller_server',
@@ -96,7 +102,7 @@ def nodes(context):
              parameters=files),
     ]
     if with_mppi:
-        for ns in ('lane_mppi', 'lane_mppi_lane'):
+        for ns in ('lane_mppi', 'lane_mppi_lane', 'lane_mppi_1218'):
             out.append(Node(package='nav2_controller', executable='controller_server',
                             name='controller_server', namespace=ns, output='screen',
                             parameters=files, remappings=[('cmd_vel', cmd_raw)]))
@@ -115,9 +121,10 @@ def generate_launch_description():
     config = os.path.join(share, 'config')
     return LaunchDescription([
         DeclareLaunchArgument('controller', default_value='rpp',
-                              description='처음 주행 모드: rpp / mppi / mppi_lane (실행 중엔 GUI 로 바꿈)'),
+                              description='처음 주행 모드: rpp / mppi / mppi_lane / mppi_1218 '
+                                          '(실행 중엔 GUI 로 바꿈)'),
         DeclareLaunchArgument('with_mppi', default_value='true',
-                              description='false: MPPI 제어기 2 개를 띄우지 않음 (RPP 만)'),
+                              description='false: MPPI 제어기 3 개를 띄우지 않음 (RPP 만)'),
         DeclareLaunchArgument('rpp_params', default_value=os.path.join(config, 'nav2_rpp.yaml'),
                               description='RPP 제어기 + 지역 지도 (/lane)'),
         DeclareLaunchArgument('mppi_params', default_value=os.path.join(config, 'nav2_mppi.yaml'),
@@ -125,6 +132,9 @@ def generate_launch_description():
         DeclareLaunchArgument('mppi_lane_params',
                               default_value=os.path.join(config, 'nav2_mppi_lane.yaml'),
                               description='MPPI 제어기 + 차선 지역 지도 (/lane_mppi_lane)'),
+        DeclareLaunchArgument('mppi_1218_params',
+                              default_value=os.path.join(config, 'nav2_mppi_1218.yaml'),
+                              description='12-18 MPPI 그대로 (/lane_mppi_1218)'),
         DeclareLaunchArgument('params', default_value=os.path.join(config, 'lane_drive.yaml'),
                               description='lane_drive + collision_monitor (모드 공통)'),
         DeclareLaunchArgument('cmd_out', default_value='/drive_guard/cmd_vel',

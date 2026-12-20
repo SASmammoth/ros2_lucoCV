@@ -147,6 +147,7 @@ ros2 topic echo /camera_calib/status
   | `rpp` (기본) | `/lane/controller_server` RPP 20 Hz | 멈춤 (RPP 충돌 예상 + collision_monitor) | 헤드 깊이 [+ 라이다] |
   | `mppi` | `/lane_mppi/controller_server` MPPI 10 Hz | 비용이 높은 쪽을 피할 수 있음, 정지는 collision_monitor | 헤드 깊이 [+ 라이다] (12-18 지도) |
   | `mppi_lane` | `/lane_mppi_lane/controller_server` MPPI 10 Hz | 회피 없음, 정지는 collision_monitor 만 | 흰 선 벽 (`/lane_grid`, 바퀴 외형) |
+  | `mppi_1218` | `/lane_mppi_1218/controller_server` MPPI 10 Hz | 12-18 처음 MPPI 그대로 (크리틱 · 지도, 비교용) | 헤드 깊이 [+ 라이다] |
 
   바꾸기 (다음 출발부터, 주행 중에는 거절): luco_monitor `2D DRIVE` 칸, 또는
   `ros2 param set /lane_drive drive_mode mppi_lane`. 지금 값: `/lane_drive/drive_mode`. 처음 값: `drive.launch.py controller:=`
@@ -160,6 +161,7 @@ ros2 topic echo /camera_calib/status
   | `config/nav2_rpp.yaml` | `rpp_params:=` | `/lane/controller_server` (RPP) + `/lane/local_costmap` |
   | `config/nav2_mppi.yaml` | `mppi_params:=` | `/lane_mppi/controller_server` (MPPI) + 장애물 지역 지도 |
   | `config/nav2_mppi_lane.yaml` | `mppi_lane_params:=` | `/lane_mppi_lane/controller_server` (MPPI) + 차선 지역 지도 |
+  | `config/nav2_mppi_1218.yaml` | `mppi_1218_params:=` | `/lane_mppi_1218/controller_server` (12-18 MPPI 그대로) |
   | `config/lane_drive.yaml` | `params:=` | lane_drive + `/lane/collision_monitor` (모드 공통) |
 - 정면 = 카메라 쪽 = `base_footprint` 뒤쪽 → RPP `allow_reversing: true` (제어기 입장에선 후진), 제자리 회전 끔.
   `lane_drive` 가 경로 자세를 180° 돌려서 보낸다. 명령은 `base_footprint` 기준이라 `front_drive` 를 거치지 않고 `drive_guard` 로.

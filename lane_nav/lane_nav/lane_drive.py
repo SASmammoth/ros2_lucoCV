@@ -13,6 +13,7 @@
     rpp        rpp_server       (/lane/controller_server, RPP)
     mppi       mppi_server      (/lane_mppi/controller_server, MPPI, 지역 지도 = 장애물)
     mppi_lane  mppi_lane_server (/lane_mppi_lane/controller_server, MPPI, 지역 지도 = 흰 선 벽)
+    mppi_1218  mppi_1218_server (/lane_mppi_1218/controller_server, 12-18 처음 MPPI 그대로, 비교용)
     MPPI 모드는 장애물 앞 정지를 stop_guard(collision_monitor)에 맡기므로 stop_guard 가 비면 출발 거절.
     출발할 때 고른 제어기만 활성 (다른 제어기는 비활성). luco_monitor 2D DRIVE 가 이 파라미터를 바꿈.
 
@@ -75,7 +76,7 @@ from std_srvs.srv import Trigger
 from .lifecycle_group import LifecycleGroup
 
 IDLE, PREPARE, STARTING, RUNNING, CLEANUP = 'IDLE', 'PREPARE', 'STARTING', 'RUNNING', 'CLEANUP'
-MODES = ('rpp', 'mppi', 'mppi_lane')
+MODES = ('rpp', 'mppi', 'mppi_lane', 'mppi_1218')
 PAN_CMD = ['ros2', 'run', 'luco_vision', 'pan_node', '--ros-args',
            '-p', 'target_topic:=/lane/pan_target']
 
