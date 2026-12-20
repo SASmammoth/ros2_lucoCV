@@ -33,7 +33,7 @@
     으로 카메라를 좌우 끝까지 훑게 함 (격자가 옆 / 코너 출구를 다시 봄). 훑는 동안에도 retry_delay 뒤 목표를 다시
     보내 제어기가 계속 시도함 (MPPI 는 매번 궤적을 새로 뽑아서 계속 시도하면 결국 지나가는 경우가 많음, 실차 12-21).
     훑기는 한 번 막힐 때 rescan_max 번까지, 훑는 중(rescan_wait)에는 다시 부르지 않음.
-    이 코드의 막힘은 rescan_hold_timeout(40 초), 그 밖은 hold_timeout(15 초) 넘으면 실패.
+    이 코드의 막힘은 rescan_hold_timeout(120 초), 그 밖은 hold_timeout(15 초) 넘으면 실패.
     (기본 끔) 훑는 동안 지나온 차로 중심선을 따라 backup_dist 만큼 후진:
       주행 중 /lane/path 마다 crumb_ahead 앞 점(이미 차로 가운데로 들어간 점)을 모아 두고(crumbs),
       로봇 뒤쪽(base_footprint +x, 라이다 쪽)에 있는 점들을 lane_drive 가 직접 따라감 (차로 방향 + 중심선 쪽으로
@@ -132,7 +132,7 @@ class LaneDrive(Node):
         self.rescan_codes = list(p('rescan_codes', [104]).value)
         self.rescan_max = p('rescan_max', 2).value
         self.rescan_wait = p('rescan_wait', 4.5).value   # 훑는 시간: pan_rescan_time(4) + 여유
-        self.rescan_hold = p('rescan_hold_timeout', 40.0).value   # rescan_codes 막힘은 이만큼 넘어야 실패
+        self.rescan_hold = p('rescan_hold_timeout', 120.0).value   # rescan_codes 막힘은 이만큼 넘어야 실패
         # 104 로 끼면 지나온 중심선을 따라 후진 (위 docstring)
         self.backup_dist = p('backup_dist', 0.0).value          # 12-21 기본 끔 (실차에서 선을 넘음)
         self.backup_speed = p('backup_speed', 0.17).value        # drive_guard 가 0.17 m/s 아래는 올림
