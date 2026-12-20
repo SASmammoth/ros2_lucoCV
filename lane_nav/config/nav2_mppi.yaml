@@ -1,17 +1,15 @@
-# 차선 주행 Nav2 설정 — MPPI. drive_mode mppi / mppi_lane (GUI 2D DRIVE 에서 고름, 로봇 시험 전).
-# drive.launch.py 가 /lane_mppi 네임스페이스로 띄움 (RPP 의 /lane/controller_server 와 따로: 주기 · 지역 지도가 다름).
+# 차선 주행 Nav2 설정 — MPPI (drive_mode mppi, GUI 2D DRIVE "MPPI / STOP ONLY").
+# drive.launch.py 가 /lane_mppi 네임스페이스로 띄움. 짝: nav2_mppi_lane.yaml (/lane_mppi_lane, drive_mode mppi_lane)
 #   /lane_mppi/controller_server (controller_id LaneFollow) + /lane_mppi/local_costmap
 #   명령은 RPP 와 같은 /lane/cmd_vel_raw -> /lane/collision_monitor (lane_drive.yaml) -> cmd_out.
 #   lane_drive 가 출발할 때 고른 제어기만 활성으로 (다른 쪽은 비활성이라 명령을 안 냄).
 #
-# 두 모드 모두 장애물 회피 없음: 지역 지도에 장애물(깊이 / 라이다) 층이 없어 MPPI 는 물체를 모름.
-#   장애물 앞 정지는 /lane/collision_monitor 만 (1.2 초 안에 닿을 것 같으면 감속 · 정지). 그래서 MPPI 모드는
-#   collision_monitor 가 꺼져 있으면(use_collision_monitor:=false) lane_drive 가 출발을 거절함.
-#   mppi      : 차선 층이 빈 격자 -> 지역 지도가 비어 CostCritic 이 아무것도 안 봄. 경로 크리틱으로만 중심선을 따라감
-#   mppi_lane : 차선 층 = 흰 선 벽 -> CostCritic 이 바퀴 외형이 선에 닿는 궤적을 버리고 선에서 먼 쪽을 고름
-#   차선 층은 /lane_mppi/lane_grid 를 받음: lane_drive 가 mppi_lane 주행 중에만 /lane_grid 를 그대로 넘기고,
-#   mppi 로 출발할 때는 빈 격자를 냄. (lane_layer.enabled 를 실행 중에 바꾸는 방식은 안 됨: StaticLayer 는
-#   비활성 -> 활성을 한 번 거치면 enabled 파라미터 변경을 무시함, 2026-12-21 시험)
+# 지역 지도 = 12-18 처음 MPPI 와 같음 (2026-12-21 되돌림): 헤드 깊이 [+ 라이다] 장애물 (STVL, 1 초 뒤 사라짐),
+#   몸체 외형, inflation 0.45. 12-18 MPPI 는 PathAlign 이 사실상 꺼져 있었는데도(offset_from_furthest 20) 커브를
+#   잘 돌았음 -> 차로 옆 물체의 비용이 차로 안에 붙잡아 준 것으로 봄. 지도가 빈 버전(12-21)은 커브에서 질러감.
+#   그래서 이 모드는 CostCritic 이 장애물을 비싸게 보고 비켜 가는 궤적을 고를 수 있음 (회피 0 은 아님).
+#   멈추는 것은 /lane/collision_monitor (1.2 초 안에 닿을 것 같으면 감속 · 정지).
+#   use_lidar:=false(기본)면 launch 가 stvl_layer observation_sources 를 depth_mark 로 덮어씀 (RPP 지도와 같음).
 #
 # 팀이 3D 주행에서 MPPI 를 버린 이유 (luco3dnav README): 로봇 PC 에서 10 Hz 도 못 맞춤, 바퀴 문턱(0.06 m/s)
 # 아래 작은 명령을 냄. 그래서 여기서는 가볍게: 10 Hz, 궤적 1000 개 x 20 단계(2 초), 반복 1 번.
@@ -22,8 +20,8 @@
 #   PathAngleCritic mode 2 (경로 자세를 따름) + PathAlignCritic use_path_orientations -> 뒤로 가는 궤적이 싸짐.
 #   vx_max 를 작게(0.1) 둬서 앞(라이다 쪽)으로 크게 가는 궤적은 아예 안 나오게.
 #
-# 크리틱 조절 (실행 중, 다음 계산부터 반영):
-#   ros2 param set /lane_mppi/controller_server LaneFollow.PathAlignCritic.cost_weight 10.0
+# 크리틱 (12-21 실차: 아래 값으로 두 MPPI 모드 모두 완주). 실행 중에 바꿈:
+#   ros2 param set /lane_mppi/controller_server LaneFollow.PathAlignCritic.cost_weight 25.0
 
 /lane_mppi/controller_server:
   ros__parameters:
@@ -66,7 +64,7 @@
       ax_min: -1.0
       ay_max: 0.0
       az_max: 1.0
-      temperature: 0.3
+      temperature: 0.15                 # 기본 0.3. 낮을수록 좋은 궤적에 몰아줌 (커브 추종, 2026-12-21 시뮬)
       gamma: 0.015
       visualize: false
       regenerate_noises: false
@@ -80,7 +78,7 @@
         enabled: true
         cost_power: 1
         cost_weight: 4.0
-      CostCritic:                       # 지역 지도 비용 = 차선 벽 (mppi_lane 에서만 차 있음. 장애물은 없음)
+      CostCritic:                       # 지역 지도 비용 = 헤드 깊이 [+ 라이다] 장애물 (12-18 지도)
         enabled: true
         cost_power: 1
         cost_weight: 3.81
@@ -96,19 +94,23 @@
         cost_power: 1
         cost_weight: 5.0
         threshold_to_consider: 0.3
+      # 2026-12-21 커브에서 경로를 안 따라감 (실차 + 시뮬: 120° R 0.5 커브에서 최대 11 cm, RPP 2.6 cm).
+      # 원인: offset_from_furthest 20 = 궤적이 경로 점 20 개(5 cm 간격 = 1 m) 앞까지 닿아야 PathAlign 이 켜짐.
+      #   2 초 x 0.4 m/s = 0.8 m 라 거의 안 켜졌음 -> 4 (0.2 m). 아래 가중치까지 바꿔 시뮬 3 번 평균
+      #   최대 4.0~4.7 cm, 평균 1.5 cm (RPP 최대 2.6, 평균 0.7). 대신 각속도 부호가 자주 바뀜 (흔들림)
       PathAlignCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 14.0
+        cost_weight: 25.0                 # 기본 14
         max_path_occupancy_ratio: 0.05
-        trajectory_point_step: 4
+        trajectory_point_step: 1          # 기본 4 (궤적 20 단계뿐이라 모든 점)
         threshold_to_consider: 0.3
-        offset_from_furthest: 20
+        offset_from_furthest: 4           # 기본 20 (위 설명)
         use_path_orientations: true     # 경로 자세(뒤집힌 yaw)까지 맞춤 -> 후진
       PathFollowCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 5.0
+        cost_weight: 10.0                 # 기본 5
         offset_from_furthest: 5
         threshold_to_consider: 0.3
       PathAngleCritic:
@@ -125,31 +127,77 @@
     transform_tolerance: 0.3
     update_frequency: 5.0
     publish_frequency: 2.0
-    global_frame: odom                  # /lane_grid 와 같은 프레임
+    global_frame: odom                  # lane_nav 의 odom_frame 과 같게
     robot_base_frame: base_footprint
     rolling_window: true
-    width: 3                            # /lane_grid 크기(3 m)와 같게
+    width: 3
     height: 3
     resolution: 0.02                    # /lane_grid 와 같게
-    # 바퀴 외형 (대회 기준 "바퀴가 선에 닿으면", lane_path_node robot_front/rear/width 와 같음).
-    # 장애물은 collision_monitor 가 몸체 외형으로 봄
-    footprint: "[[0.292, 0.212], [0.292, -0.212], [-0.292, -0.212], [-0.292, 0.212]]"
-    plugins: ["lane_layer", "inflation_layer"]
-    # 흰 선 벽 (lane_grid_node 의 /lane_grid: 벽 100, 나머지 0). 롤링 지도에서도 odom 좌표로 겹침
-    lane_layer:
-      plugin: "nav2_costmap_2d::StaticLayer"
+    # 몸체 외형 (팀 nav2.yaml 과 같음. +x = 라이다 쪽, 카메라 쪽은 -0.37)
+    footprint: "[[0.31, 0.23], [0.31, -0.23], [-0.37, -0.23], [-0.37, 0.23]]"
+    plugins: ["stvl_layer", "inflation_layer"]
+    # STVL: 칸(voxel)이 voxel_decay 초 뒤 저절로 사라짐 (헤드 깊이는 지울 방법이 없어 시간으로만 지움)
+    stvl_layer:
+      plugin: "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
       enabled: true
-      map_topic: /lane_mppi/lane_grid   # lane_drive 가 넘김 (위 설명). /lane_grid 를 바로 받지 않음
-      map_subscribe_transient_local: true
-      subscribe_to_updates: false
+      voxel_decay: 1.0
+      decay_model: 0                    # 0 = 선형
+      voxel_size: 0.05
+      track_unknown_space: true
+      mark_threshold: 0
+      update_footprint_enabled: true
+      combination_method: 1
+      origin_z: 0.0
+      publish_voxel_map: false
       transform_tolerance: 0.3
-      footprint_clearing_enabled: false
-    # 차로 반폭 약 0.30 m, 바퀴 반폭 0.212 -> 중심이 움직일 수 있는 폭은 ±0.09 m 뿐.
-    # inflation_radius 는 외접 반경(0.36) 이상이어야 CostCritic 이 빠름(Nav2 경고). cost_scaling_factor 를 크게 해서
-    # 비용이 선 가까이에서만 높게: 차로 가운데(선에서 0.30 m) 약 100, 바퀴가 선에 닿는 위치(0.212 m) 253
+      mapping_mode: false
+      map_save_duration: 60.0
+      observation_sources: lidar_mark lidar_clear depth_mark
+      lidar_mark:                       # 팀 nav2.yaml 과 같은 점군 (몸체 + 0.2 m 상자 안 점 제거됨)
+        data_type: PointCloud2
+        topic: /fastlio2/body_cloud_nav
+        sensor_frame: velodyne
+        marking: true
+        clearing: false
+        obstacle_range: 3.0
+        min_obstacle_height: 0.2
+        max_obstacle_height: 0.65
+        expected_update_rate: 0.0
+        observation_persistence: 0.0
+        inf_is_valid: false
+        filter: "passthrough"
+        voxel_min_points: 0
+        clear_after_reading: true
+      lidar_clear:
+        enabled: true
+        data_type: PointCloud2
+        topic: /fastlio2/body_cloud_nav
+        sensor_frame: velodyne
+        marking: false
+        clearing: true
+        min_z: 0.5
+        max_z: 5.0
+        vertical_fov_angle: 0.523
+        vertical_fov_padding: 0.05
+        horizontal_fov_angle: 6.29
+        decay_acceleration: 5.0
+        model_type: 1
+      depth_mark:                       # lane_grid_node 가 헤드 깊이에서 고른 바닥 위 점 (base_front)
+        data_type: PointCloud2
+        topic: /lane/obstacles
+        marking: true
+        clearing: false
+        obstacle_range: 2.0
+        min_obstacle_height: 0.0        # 이미 바닥 위 6 cm 이상만
+        max_obstacle_height: 0.8
+        expected_update_rate: 0.0
+        observation_persistence: 0.0
+        inf_is_valid: false
+        filter: "passthrough"
+        voxel_min_points: 0
+        clear_after_reading: true
     inflation_layer:
       plugin: "nav2_costmap_2d::InflationLayer"
-      enabled: true
-      inflation_radius: 0.40
-      cost_scaling_factor: 10.0
+      cost_scaling_factor: 4.0
+      inflation_radius: 0.45            # MPPI CostCritic: 외접 반경(0.45) 이상이어야 빠름 (RPP 는 0.25)
     always_send_full_costmap: true

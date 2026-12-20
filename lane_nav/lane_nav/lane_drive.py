@@ -10,10 +10,9 @@
         -> succeeded | failed: <이유>
 
   주행 모드 (drive_mode 파라미터, 주행 중이 아닐 때만 바뀜. 지금 값은 /lane_drive/drive_mode, 마지막 값 유지)
-    rpp        rpp_server  (/lane/controller_server, RPP)
-    mppi       mppi_server (/lane_mppi/controller_server, MPPI), 차선 층 끔 (장애물 회피 없음)
-    mppi_lane  mppi_server, 차선 층 = 흰 선 벽 (mppi_lane 주행 중에만 /lane_grid 를 mppi_grid_topic 으로 넘김.
-               mppi 로 출발할 때는 빈 격자를 냄)
+    rpp        rpp_server       (/lane/controller_server, RPP)
+    mppi       mppi_server      (/lane_mppi/controller_server, MPPI, 지역 지도 = 장애물)
+    mppi_lane  mppi_lane_server (/lane_mppi_lane/controller_server, MPPI, 지역 지도 = 흰 선 벽)
     MPPI 모드는 장애물 앞 정지를 stop_guard(collision_monitor)에 맡기므로 stop_guard 가 비면 출발 거절.
     출발할 때 고른 제어기만 활성 (다른 제어기는 비활성). luco_monitor 2D DRIVE 가 이 파라미터를 바꿈.
 
@@ -97,11 +96,9 @@ class LaneDrive(Node):
         self.controller_id = p('controller_id', 'LaneFollow').value
         # 주행 모드별 제어기 (위 docstring)
         self.drive_mode = p('drive_mode', 'rpp').value
-        servers = {'rpp': p('rpp_server', 'lane/controller_server').value,
-                   'mppi': p('mppi_server', 'lane_mppi/controller_server').value}
-        actions = {'rpp': p('rpp_action', '/lane/follow_path').value,
-                   'mppi': p('mppi_action', '/lane_mppi/follow_path').value}
-        mppi_grid_topic = p('mppi_grid_topic', '/lane_mppi/lane_grid').value
+        ns = {m: 'lane' if m == 'rpp' else f'lane_{m}' for m in MODES}     # 기본 네임스페이스
+        servers = {m: p(f'{m}_server', f'{ns[m]}/controller_server').value for m in MODES}
+        actions = {m: p(f'{m}_action', f'/{ns[m]}/follow_path').value for m in MODES}
         self.stop_guard = p('stop_guard', 'lane/collision_monitor').value
         self.goal_checker_id = p('goal_checker_id', '').value
         self.path_node = p('lane_path_node', 'lane_path_node').value
@@ -148,10 +145,6 @@ class LaneDrive(Node):
                      for k in servers if servers[k]}
         self.common = managed
         self.run_mode = self.drive_mode                  # 이번 주행의 모드 (출발할 때 정함)
-        self.run_ctrl = self.ctrl_key(self.drive_mode)   # 이번 주행의 제어기
-        self.mppi_grid_pub = self.create_publisher(OccupancyGrid, mppi_grid_topic, latched) \
-            if 'mppi' in self.ctrl else None
-        self.publish_empty_grid()
         self.path_start = self.create_client(Trigger, f'/{self.path_node}/start')
         self.path_stop = self.create_client(Trigger, f'/{self.path_node}/stop')
         self.grid_reset = self.create_client(Trigger, f'/{self.grid_node}/reset')
@@ -169,7 +162,7 @@ class LaneDrive(Node):
         why = self.mode_error(self.drive_mode)
         if why:
             self.get_logger().error(f'drive_mode {self.drive_mode}: {why} -> rpp')
-            self.drive_mode, self.run_ctrl = 'rpp', 'rpp'
+            self.drive_mode = self.run_mode = 'rpp'
             self.set_parameters([Parameter('drive_mode', value='rpp')])
         # 처음엔 configure 까지만 (비활성). 제어기는 있는 것 모두
         self.lc = LifecycleGroup(self, managed + [srv for srv, _ in self.ctrl.values()])
@@ -215,13 +208,9 @@ class LaneDrive(Node):
         else:
             self.get_logger().info(f'status: {s}')
 
-    @staticmethod
-    def ctrl_key(mode):
-        return 'rpp' if mode == 'rpp' else 'mppi'
-
     @property
     def follow(self):
-        return self.ctrl[self.run_ctrl][1]
+        return self.ctrl[self.run_mode][1]
 
     @property
     def action_name(self):
@@ -231,8 +220,8 @@ class LaneDrive(Node):
         """이 모드로 달릴 수 없는 이유 ('' = 가능)."""
         if mode not in MODES:
             return f'{" / ".join(MODES)} 중 하나'
-        if self.ctrl_key(mode) not in self.ctrl:
-            return 'MPPI 제어기가 없음 (drive.launch.py with_mppi:=false)'
+        if mode not in self.ctrl:
+            return f'{mode} 제어기가 없음 (drive.launch.py with_mppi:=false)'
         if mode != 'rpp' and not self.stop_guard:
             return 'MPPI 는 장애물 앞 정지를 collision_monitor 에 맡김 (use_collision_monitor:=false)'
         return ''
@@ -255,18 +244,6 @@ class LaneDrive(Node):
     def publish_drive_mode(self):
         self.drive_mode_pub.publish(String(data=self.drive_mode))
 
-    def publish_empty_grid(self):
-        """MPPI 차선 층을 비움 (1 칸짜리 빈 격자: StaticLayer 가 이 크기로 줄어 벽이 없어짐)."""
-        if self.mppi_grid_pub is None:
-            return
-        g = OccupancyGrid()
-        g.header.stamp = self.get_clock().now().to_msg()
-        g.header.frame_id = 'odom'
-        g.info.resolution, g.info.width, g.info.height = 0.02, 1, 1
-        g.info.origin.orientation.w = 1.0
-        g.data = [0]
-        self.mppi_grid_pub.publish(g)
-
     # ---------------- 입력 ----------------
     def on_path(self, msg):
         self.path = msg
@@ -274,10 +251,6 @@ class LaneDrive(Node):
 
     def on_grid(self, msg):
         self.grid_t = self.now()
-        if self.mode != IDLE and self.run_mode == 'mppi_lane' and self.mppi_grid_pub is not None:
-            g = OccupancyGrid()     # 같은 격자를 MPPI 차선 층으로 (frame_id 그대로 odom)
-            g.header, g.info, g.data = msg.header, msg.info, msg.data
-            self.mppi_grid_pub.publish(g)
 
     def on_state(self, msg):
         self.lane_text = msg.data
@@ -300,7 +273,7 @@ class LaneDrive(Node):
             return res
         # 제어기 액션 서버는 활성으로 바꾼 뒤에 확인 (configure 전에는 없음)
         need = [(self.path_start.srv_name, self.path_start.service_is_ready())]
-        srv = self.ctrl[self.ctrl_key(self.drive_mode)][0]
+        srv = self.ctrl[self.drive_mode][0]
         use = {'/' + n.strip('/') for n in self.common + [srv]}
         need += [(f'{n}/change_state', False) for n in self.lc.missing() if n in use]
         for cli in (self.arm_release, self.arm_acquire):
@@ -333,11 +306,8 @@ class LaneDrive(Node):
         self.block_since, self.last_abort = None, -1e9
         self.lane_state = ''
         self.run_mode = self.drive_mode             # 이번 주행 동안 고정
-        self.run_ctrl = self.ctrl_key(self.run_mode)
         self.mode = PREPARE
         self.get_logger().info(f'출발 준비: 주행 모드 {self.run_mode} ({self.action_name})')
-        if self.run_mode == 'mppi':
-            self.publish_empty_grid()               # 지난 mppi_lane 주행의 벽이 남지 않게
         self.status('preparing')
         self.prepare_next('')
 
@@ -346,7 +316,7 @@ class LaneDrive(Node):
         order = ['activate', 'arm', 'pan', 'grid']
         for step in order[order.index(done) + 1 if done in order else 0:]:
             if step == 'activate' and self.lc.items:
-                self.lc.set_target('active', only=self.common + [self.ctrl[self.run_ctrl][0]])
+                self.lc.set_target('active', only=self.common + [self.ctrl[self.run_mode][0]])
                 self.set_step('activate')
                 return
             if step == 'arm' and self.arm_release is not None:

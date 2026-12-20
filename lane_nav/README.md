@@ -145,18 +145,21 @@ ros2 topic echo /camera_calib/status
   | 모드 | 제어기 | 장애물 | 지역 지도 |
   |---|---|---|---|
   | `rpp` (기본) | `/lane/controller_server` RPP 20 Hz | 멈춤 (RPP 충돌 예상 + collision_monitor) | 헤드 깊이 [+ 라이다] |
-  | `mppi` | `/lane_mppi/controller_server` MPPI 10 Hz | 회피 없음, 정지는 collision_monitor 만 | 빔 |
-  | `mppi_lane` | 위와 같음 | 위와 같음 | 흰 선 벽 (`/lane_grid`, 바퀴 외형) |
+  | `mppi` | `/lane_mppi/controller_server` MPPI 10 Hz | 비용이 높은 쪽을 피할 수 있음, 정지는 collision_monitor | 헤드 깊이 [+ 라이다] (12-18 지도) |
+  | `mppi_lane` | `/lane_mppi_lane/controller_server` MPPI 10 Hz | 회피 없음, 정지는 collision_monitor 만 | 흰 선 벽 (`/lane_grid`, 바퀴 외형) |
 
   바꾸기 (다음 출발부터, 주행 중에는 거절): luco_monitor `2D DRIVE` 칸, 또는
   `ros2 param set /lane_drive drive_mode mppi_lane`. 지금 값: `/lane_drive/drive_mode`. 처음 값: `drive.launch.py controller:=`
   (bringup 패치 `lane_controller:=`). MPPI 모드는 collision_monitor 가 꺼져 있으면 출발 거절.
-  MPPI 크리틱은 실행 중에 바꿈: `ros2 param set /lane_mppi/controller_server LaneFollow.PathAlignCritic.cost_weight 10.0`
+  MPPI 크리틱은 모드마다 따로, 실행 중에 바꿈:
+  `ros2 param set /lane_mppi/controller_server LaneFollow.PathAlignCritic.cost_weight 25.0` (`mppi`),
+  `/lane_mppi_lane/controller_server` (`mppi_lane`)
 - 설정 파일 (luco3dnav 의 `params/nav2.yaml` 처럼 Nav2 설정 파일을 통째로 주입):
   | 파일 | launch 인자 | 내용 |
   |---|---|---|
   | `config/nav2_rpp.yaml` | `rpp_params:=` | `/lane/controller_server` (RPP) + `/lane/local_costmap` |
-  | `config/nav2_mppi.yaml` | `mppi_params:=` | `/lane_mppi/controller_server` (MPPI) + `/lane_mppi/local_costmap` |
+  | `config/nav2_mppi.yaml` | `mppi_params:=` | `/lane_mppi/controller_server` (MPPI) + 장애물 지역 지도 |
+  | `config/nav2_mppi_lane.yaml` | `mppi_lane_params:=` | `/lane_mppi_lane/controller_server` (MPPI) + 차선 지역 지도 |
   | `config/lane_drive.yaml` | `params:=` | lane_drive + `/lane/collision_monitor` (모드 공통) |
 - 정면 = 카메라 쪽 = `base_footprint` 뒤쪽 → RPP `allow_reversing: true` (제어기 입장에선 후진), 제자리 회전 끔.
   `lane_drive` 가 경로 자세를 180° 돌려서 보낸다. 명령은 `base_footprint` 기준이라 `front_drive` 를 거치지 않고 `drive_guard` 로.

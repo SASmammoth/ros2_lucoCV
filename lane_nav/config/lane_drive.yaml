@@ -1,7 +1,8 @@
 # 차선 주행 공통 설정: lane_drive 노드 + /lane/collision_monitor. drive.launch.py params:= 로 주입.
 # 제어기(Nav2 controller_server + 지역 지도) 설정은 제어기별 파일:
-#   nav2_rpp.yaml  (/lane/controller_server)       drive_mode rpp
-#   nav2_mppi.yaml (/lane_mppi/controller_server)  drive_mode mppi / mppi_lane
+#   nav2_rpp.yaml       (/lane/controller_server)            drive_mode rpp
+#   nav2_mppi.yaml      (/lane_mppi/controller_server)       drive_mode mppi       (지도 = 장애물)
+#   nav2_mppi_lane.yaml (/lane_mppi_lane/controller_server)  drive_mode mppi_lane  (지도 = 흰 선 벽)
 # drive_mode 는 drive.launch.py controller:= 로 처음 값을 주고, 실행 중엔 GUI(luco_monitor 2D DRIVE) 또는
 #   ros2 param set /lane_drive drive_mode mppi_lane   (주행 중에는 거절, 다음 출발부터)
 
@@ -9,13 +10,13 @@
   ros__parameters:
     # wait_start 는 drive.launch.py 인자로 (여기 적으면 launch 인자가 덮지 못함)
     controller_id: LaneFollow         # 두 nav2 파일 모두 같은 이름
-    # drive_mode 별 제어기 (launch 가 덮어씀: mppi_server 가 비면 MPPI 모드 거절)
+    # drive_mode 별 제어기 (launch 가 덮어씀: 서버 이름이 비면 그 모드는 거절)
     rpp_server: lane/controller_server
     rpp_action: /lane/follow_path
     mppi_server: lane_mppi/controller_server
     mppi_action: /lane_mppi/follow_path
-    # MPPI 지역 지도 차선 층이 받는 격자: mppi_lane 주행 중엔 /lane_grid 를 넘기고, mppi 출발 때는 빈 격자
-    mppi_grid_topic: /lane_mppi/lane_grid
+    mppi_lane_server: lane_mppi_lane/controller_server
+    mppi_lane_action: /lane_mppi_lane/follow_path
     send_rate: 2.0
     path_timeout: 1.0
     hold_timeout: 15.0
