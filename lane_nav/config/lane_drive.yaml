@@ -30,11 +30,19 @@
     rescan_codes: [104]
     rescan_max: 2
     rescan_wait: 4.5
-    # 위와 같이 끼면(104) 진행 반대쪽(라이다 쪽)으로 살짝 후진. odom 으로 거리를 재서 멈춤 (0 이면 안 함)
-    # drive_guard 가 0.17 m/s 아래 명령은 올림. 명령 토픽은 launch 가 제어기와 같은 곳(backup_cmd_topic)으로
-    backup_dist: 0.08
-    backup_speed: 0.17
-    backup_timeout: 2.0
+    # 위와 같이 끼면(104) 지나온 차로 중심선을 따라 backup_dist 만큼 후진 (lane_drive 가 직접 pure pursuit,
+    # 직선이 아니라 차로 가운데 쪽으로 -> 선을 안 밟게). 중심선 점 = 주행 중 /lane/path 의 crumb_ahead 앞 점.
+    # 명령은 launch 가 제어기와 같은 토픽(backup_cmd_topic)으로 -> collision_monitor 를 거침.
+    # 모은 점이 모자라면(출발 직후) 후진 없이 훑기만. 0 이면 안 함
+    backup_dist: 0.10
+    backup_speed: 0.17                # drive_guard 가 0.17 m/s 아래는 올림
+    backup_max_w: 0.25                # 크게 돌면 외형 모서리가 선 쪽으로 쓸림 (0.6 에서 9 cm 넘어감)
+    backup_k_yaw: 1.0                 # 차로 방향 차이 (rad) -> 각속도
+    backup_k_lat: 1.5                 # 중심선까지 옆 거리 (m) -> 각속도
+    backup_timeout: 3.0
+    crumb_ahead: 0.40
+    crumb_step: 0.02
+    crumb_keep: 1.5
     odom_topic: /diff_drive_controller/odom
     flip_yaw: true
     reset_on_finish: true             # 완주(DONE)하면 lane_path_node 정지 + lane_grid_node 격자 초기화

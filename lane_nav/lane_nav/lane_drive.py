@@ -30,9 +30,14 @@
     제어기가 목표를 거부/중단하면(충돌 예상, 진행 없음) retry_delay 뒤 다시. 중단이 clear_time 동안 없으면 정상으로 봄.
     중단 코드가 rescan_codes(기본 104 = 제어기가 갈 궤적을 못 찾음, MPPI 차선 지도 코너)면 lane_path_node ~/scan 으로
     카메라를 좌우 끝까지 훑게 하고 rescan_wait 뒤 다시 (격자가 옆 / 코너 출구를 다시 봐서 경로가 바뀜).
-    한 번 막힐 때 rescan_max 번까지. 훑는 동안 backup_dist 만큼 살짝 후진 (진행 반대쪽 = base_footprint +x,
-    라이다 쪽): backup_cmd_topic 으로 backup_speed 를 내고 odom 으로 backup_dist 를 재서 멈춤 (backup_timeout).
-    후진 쪽은 지나온 길이라 비어 있다고 봄 (라이다를 안 쓰면 그쪽 장애물은 못 봄). backup_dist 0 이면 안 함.
+    한 번 막힐 때 rescan_max 번까지. 훑는 동안 지나온 차로 중심선을 따라 backup_dist 만큼 후진:
+      주행 중 /lane/path 마다 crumb_ahead 앞 점(이미 차로 가운데로 들어간 점)을 모아 두고(crumbs),
+      로봇 뒤쪽(base_footprint +x, 라이다 쪽)에 있는 점들을 lane_drive 가 직접 따라감 (차로 방향 + 중심선 쪽으로
+      천천히 돌며 backup_speed, odom 으로 backup_dist 를 재서 멈춤) -> 직선이 아니라 차로를 따라 물러남.
+      제어기에 맡기지 않는 이유: 104 는 지금 자세에서 모든 궤적이 선에 닿는다고 본 것이라, 후진 경로를 줘도 같은
+      이유로 거부함 (시뮬 2026-12-21). 명령은 backup_cmd_topic (launch: 제어기와 같은 곳 -> collision_monitor).
+      모은 점이 모자라면(출발 직후) 후진 없이 훑기만. backup_dist 0 이면 안 함.
+      후진 쪽은 지나온 길이라 비어 있다고 봄 (라이다를 안 쓰면 그쪽 장애물은 못 봄).
     중단이 hold_timeout 넘게 이어지면 실패 (장애물이 비키길 기다림)
 
   팬 (pan_mode)
@@ -55,6 +60,7 @@
   출발 준비 (preparing): [노드 활성] -> [팔 해제] -> [pan_node]
     -> [격자 초기화 (reset_on_start): /lane_grid_node/reset 뒤 새 /lane_grid 가 한 번 올 때까지 기다림 (격자가 로봇 위치를 다시 잡아야 출발 가상 벽이 그려짐)] -> 경로 시작
 """
+import math
 import os
 import re
 import signal
@@ -62,8 +68,8 @@ import subprocess
 import time
 
 from action_msgs.msg import GoalStatus
-from nav2_msgs.action import FollowPath
 from geometry_msgs.msg import TwistStamped
+from nav2_msgs.action import FollowPath
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from rcl_interfaces.msg import SetParametersResult
 import rclpy
@@ -122,11 +128,17 @@ class LaneDrive(Node):
         self.rescan_codes = list(p('rescan_codes', [104]).value)
         self.rescan_max = p('rescan_max', 2).value
         self.rescan_wait = p('rescan_wait', 4.5).value   # lane_path_node pan_rescan_time(4) + 여유
-        # 104 로 끼면 살짝 후진 (위 docstring). drive_guard 가 0.17 m/s 아래 명령은 올리므로 그 값으로
-        self.backup_dist = p('backup_dist', 0.08).value
-        self.backup_speed = p('backup_speed', 0.17).value
-        self.backup_timeout = p('backup_timeout', 2.0).value
+        # 104 로 끼면 지나온 중심선을 따라 후진 (위 docstring)
+        self.backup_dist = p('backup_dist', 0.10).value
+        self.backup_speed = p('backup_speed', 0.17).value        # drive_guard 가 0.17 m/s 아래는 올림
+        self.backup_max_w = p('backup_max_w', 0.25).value        # 후진 중 최대 각속도 (rad/s)
+        self.backup_k_yaw = p('backup_k_yaw', 1.0).value         # 차로 방향 차이 -> 각속도
+        self.backup_k_lat = p('backup_k_lat', 1.5).value         # 중심선까지 옆 거리 (m) -> 각속도
+        self.backup_timeout = p('backup_timeout', 3.0).value
         backup_topic = p('backup_cmd_topic', '/lane/cmd_vel_raw').value
+        self.crumb_ahead = p('crumb_ahead', 0.40).value          # 경로에서 이만큼 앞 점을 모음
+        self.crumb_step = p('crumb_step', 0.02).value            # 모으는 간격
+        self.crumb_keep = p('crumb_keep', 1.5).value             # 최근 이 길이만 남김
         odom_topic = p('odom_topic', '/diff_drive_controller/odom').value
         self.flip = p('flip_yaw', True).value
         # 팬 / 팔 (위 docstring)
@@ -166,11 +178,11 @@ class LaneDrive(Node):
         self.path_stop = self.create_client(Trigger, f'/{self.path_node}/stop')
         self.path_scan = self.create_client(Trigger, f'/{self.path_node}/scan')
         self.rescans = 0                # 지금 막힘에서 훑은 횟수
-        self.backup_pub = self.create_publisher(TwistStamped, backup_topic, 10)
         self.create_subscription(Odometry, odom_topic, self.on_odom, 10)
-        self.odom_xy = None             # 마지막 odom 위치
-        self.backup_from = None         # 후진 시작 위치 (None = 후진 중 아님)
-        self.backup_t0 = 0.0
+        self.odom_pose = None           # 마지막 odom (x, y, yaw) base_footprint
+        self.crumbs = []                # 지나온 차로 중심선 점 [(x, y, yaw_base)], odom
+        self.backup_pub = self.create_publisher(TwistStamped, backup_topic, 10)
+        self.backup = None              # 후진 중: (시작 (x, y), 시작 시각, 따라갈 점 [(x, y)])
         self.grid_reset = self.create_client(Trigger, f'/{self.grid_node}/reset')
         self.arm_release = self.create_client(Trigger, arm_rel) if arm_rel else None
         self.arm_acquire = self.create_client(Trigger, arm_acq) if arm_acq else None
@@ -272,9 +284,13 @@ class LaneDrive(Node):
     def on_path(self, msg):
         self.path = msg
         self.path_t = self.now()
+        if self.mode == RUNNING and self.backup is None:
+            self.add_crumb(msg)
 
     def on_odom(self, msg):
-        self.odom_xy = (msg.pose.pose.position.x, msg.pose.pose.position.y)
+        q = msg.pose.pose.orientation
+        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        self.odom_pose = (msg.pose.pose.position.x, msg.pose.pose.position.y, yaw)
 
     def on_grid(self, msg):
         self.grid_t = self.now()
@@ -332,6 +348,7 @@ class LaneDrive(Node):
         self.hold_since, self.aborts, self.retry_at = None, 0, 0.0
         self.block_since, self.last_abort = None, -1e9
         self.rescans = 0
+        self.crumbs, self.backup = [], None
         self.lane_state = ''
         self.run_mode = self.drive_mode             # 이번 주행 동안 고정
         self.mode = PREPARE
@@ -634,9 +651,10 @@ class LaneDrive(Node):
             self.rescans += 1
             what = []
             wait = self.retry_delay
-            if self.start_backup():
-                what.append(f'{self.backup_dist * 100:.0f} cm 후진')
-                wait = max(wait, self.backup_timeout + 0.3)
+            n = self.start_backup()
+            if n:
+                what.append(f'중심선 따라 {n * 100:.0f} cm 후진')
+                wait = max(wait, self.backup_timeout)
             if self.path_scan.service_is_ready():
                 self.path_scan.call_async(Trigger.Request())
                 what.append('카메라로 다시 보기')
@@ -649,36 +667,84 @@ class LaneDrive(Node):
             self.retry_at = self.now() + self.retry_delay
             self.status(f'stopped: {why}'[:120])
 
-    # ---------------- 끼임 복구: 살짝 후진 ----------------
+    # ---------------- 끼임 복구: 지나온 중심선을 따라 후진 ----------------
+    def add_crumb(self, msg):
+        """경로에서 crumb_ahead 앞 점 (차로 가운데로 들어간 점) 을 모음. 자세 = base_footprint 방향."""
+        if not msg.poses:
+            return
+        s, prev, pick = 0.0, msg.poses[0].pose.position, msg.poses[-1].pose
+        for ps in msg.poses[1:]:
+            q = ps.pose.position
+            s += math.hypot(q.x - prev.x, q.y - prev.y)
+            prev = q
+            if s >= self.crumb_ahead:
+                pick = ps.pose
+                break
+        if s < self.crumb_ahead:
+            return                          # 경로가 짧음 (로봇 근처 점은 로봇 자리라 안 씀)
+        o = pick.orientation
+        yaw = math.atan2(2.0 * (o.w * o.z + o.x * o.y), 1.0 - 2.0 * (o.y * o.y + o.z * o.z))
+        if self.flip:
+            yaw += math.pi                  # 경로 자세 = 카메라 쪽 -> base_footprint 쪽
+        x, y = pick.position.x, pick.position.y
+        last = self.crumbs[-1] if self.crumbs else None
+        if last and math.hypot(x - last[0], y - last[1]) < self.crumb_step:
+            return
+        self.crumbs.append((x, y, yaw))
+        self.crumbs = self.crumbs[-int(self.crumb_keep / self.crumb_step):]
+
     def start_backup(self):
-        if self.backup_dist <= 0.0 or self.odom_xy is None:
-            return False
-        self.backup_from, self.backup_t0 = self.odom_xy, self.now()
-        return True
+        """로봇 뒤쪽 중심선 점을 골라 후진 시작 (tick_backup 이 따라감). 따라갈 길이 (m), 못 하면 0."""
+        if self.backup_dist <= 0.0 or self.odom_pose is None:
+            return 0.0
+        rx, ry, ryaw = self.odom_pose
+        hx, hy = math.cos(ryaw), math.sin(ryaw)     # base_footprint +x = 진행 반대쪽 (뒤)
+        pts = []
+        for x, y, yaw in reversed(self.crumbs):     # 최근 점부터 = 로봇에서 가까운 뒤쪽부터
+            if (x - rx) * hx + (y - ry) * hy <= -0.05:
+                continue                            # 로봇 앞쪽 (진행 방향) 점
+            pts.append((x, y, yaw))
+            if math.hypot(x - rx, y - ry) >= self.backup_dist:
+                break
+        if not pts or math.hypot(pts[-1][0] - rx, pts[-1][1] - ry) < 0.5 * self.backup_dist:
+            return 0.0
+        self.backup = ((rx, ry), self.now(), pts)
+        return min(self.backup_dist, math.hypot(pts[-1][0] - rx, pts[-1][1] - ry))
 
     def tick_backup(self, t):
-        """후진 중이면 backup_speed (base_footprint +x = 진행 반대쪽), backup_dist 를 가거나 시간 넘으면 멈춤."""
-        if self.backup_from is None:
+        """후진 중: 뒤쪽 중심선을 따라 base_footprint +x 로, backup_dist 가면 멈춤.
+
+        크게 돌지 않게 (직사각형 외형의 모서리가 선 쪽으로 쓸려 나감, 시뮬 2026-12-21: 0.6 rad/s 면 9 cm 넘어감):
+        각속도 = 차로 방향과의 차이 x backup_k_yaw + 중심선까지 옆 거리 x backup_k_lat, ±backup_max_w 로 자름.
+        """
+        if self.backup is None or self.odom_pose is None:
             return
-        moved = 0.0 if self.odom_xy is None else \
-            ((self.odom_xy[0] - self.backup_from[0]) ** 2
-             + (self.odom_xy[1] - self.backup_from[1]) ** 2) ** 0.5
-        if moved >= self.backup_dist or t - self.backup_t0 > self.backup_timeout:
-            self.get_logger().info(f'후진 끝: {moved * 100:.1f} cm ({t - self.backup_t0:.1f}초)')
+        (sx, sy), t0, pts = self.backup
+        rx, ry, ryaw = self.odom_pose
+        moved = math.hypot(rx - sx, ry - sy)
+        if moved >= self.backup_dist or t - t0 > self.backup_timeout:
+            self.get_logger().info(f'후진 끝: {moved * 100:.1f} cm ({t - t0:.1f}초)')
             self.stop_backup()
             return
-        self.publish_backup(self.backup_speed)
+        # 가장 가까운 중심선 점: 그 점의 차로 방향(yaw) 과 옆 거리
+        x, y, yaw = min(pts, key=lambda p: math.hypot(p[0] - rx, p[1] - ry))
+        c, s = math.cos(ryaw), math.sin(ryaw)
+        lat = -(x - rx) * s + (y - ry) * c                 # 왼쪽 + (base_footprint)
+        dyaw = math.atan2(math.sin(yaw - ryaw), math.cos(yaw - ryaw))
+        w = self.backup_k_yaw * dyaw + self.backup_k_lat * lat
+        w = max(-self.backup_max_w, min(self.backup_max_w, w))
+        self.publish_backup(self.backup_speed, w)
 
     def stop_backup(self):
-        if self.backup_from is not None:
-            self.backup_from = None
-            self.publish_backup(0.0)
+        if self.backup is not None:
+            self.backup = None
+            self.publish_backup(0.0, 0.0)
 
-    def publish_backup(self, vx):
+    def publish_backup(self, vx, wz):
         m = TwistStamped()
         m.header.stamp = self.get_clock().now().to_msg()
         m.header.frame_id = 'base_footprint'
-        m.twist.linear.x = float(vx)
+        m.twist.linear.x, m.twist.angular.z = float(vx), float(wz)
         self.backup_pub.publish(m)
 
     def cancel_goal(self):

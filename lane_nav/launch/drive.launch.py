@@ -68,7 +68,6 @@ def nodes(context):
     managed = ['lane/collision_monitor'] if use_cm else []
     if lc('manage_lane_nodes') == 'true':
         managed += ['lane_grid_node', 'lane_path_node']
-    # 제어기 명령 (lane_drive 끼임 후진도 같은 곳 -> collision_monitor 를 거침)
     cmd_raw = '/lane/cmd_vel_raw' if use_cm else lc('cmd_out')
     sources = 'lidar_mark lidar_clear depth_mark' if use_lidar else 'depth_mark'
     over = (f'/lane/collision_monitor:\n  ros__parameters:\n'
