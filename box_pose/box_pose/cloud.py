@@ -23,8 +23,10 @@ def transform(points, T):
 
 
 def preprocess(points, spec, floor_z=0.0, z_floor=0.015, max_points=2000, seed=0):
-    """바닥 점 제거 → 중앙값에서 상자 최대 치수보다 먼 점 제거 → 다운샘플."""
+    """바닥 점 제거 → 윗부분(top_cut) 제거 → 중앙값에서 상자 최대 치수보다 먼 점 제거 → 다운샘플."""
     points = points[points[:, 2] > floor_z + z_floor]
+    if spec.top_cut > 0:
+        points = points[points[:, 2] < floor_z + spec.H - spec.top_cut]
     if len(points):
         dist = np.linalg.norm(points - np.median(points, axis=0), axis=1)
         points = points[dist < max(spec.L, spec.W, spec.H)]

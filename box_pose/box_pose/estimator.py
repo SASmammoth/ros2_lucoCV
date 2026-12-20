@@ -1,5 +1,5 @@
 """프레임 하나 → 상자별 자세, 여러 프레임 → 최종 결과. node.py 가 사용."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -45,8 +45,13 @@ def order_of(spec, tol):
     return 4 if is_square(spec, tol) else 2
 
 
-def estimate_frame(dets, depth, k, T, specs, cloud_params, fit_params, log=None):
-    """dets: Detector 결과. specs: {class_id: BoxSpec}. T: base ← camera optical (4×4)."""
+def estimate_frame(dets, depth, k, T, specs, cloud_params, fit_params, log=None, top_cut=False):
+    """
+    dets: Detector 결과. specs: {class_id: BoxSpec}. T: base ← camera optical (4×4).
+
+    top_cut: True 면 spec.top_cut 만큼 윗부분 점을 버림 (arm 카메라처럼 위에서 내려다볼 때).
+    헤드 카메라는 낮아서 키 큰 상자의 위쪽이 안 보이므로 False.
+    """
     boxes = []
     for class_id, score, mask in dets:
         spec = specs.get(class_id)
@@ -54,7 +59,8 @@ def estimate_frame(dets, depth, k, T, specs, cloud_params, fit_params, log=None)
             continue
         cam = mask_to_points(depth, mask, k, cloud_params.depth_scale,
                              cloud_params.mask_erode_px, cloud_params.max_range)
-        pts = preprocess(transform(cam, T), spec, fit_params.floor_z,
+        cut_spec = spec if top_cut else replace(spec, top_cut=0.0)
+        pts = preprocess(transform(cam, T), cut_spec, fit_params.floor_z,
                          cloud_params.z_floor, cloud_params.max_points)
         res = fit_box(pts, T[:2, 3], spec, fit_params)
         if res is None:

@@ -28,6 +28,7 @@
     inlier_dist: 0.02
     min_inlier_ratio: 0.6
     n_frames: 5
+    top_cut_frame_key: "arm"        # 카메라 frame_id 에 이게 있으면 arm 카메라 → box{i}_top_cut 적용
     open_box_drop_inner: true
     publish_markers: true
     debug_period: 0.5               # active + 구독자 있을 때 실시간 디버그 영상 주기 (초). 0 = 추정할 때만
@@ -41,8 +42,10 @@
     box0_name: "00_supply_box"
     box0_size: [0.095, 0.095, 0.095]
     box0_open: false
+    box0_top_cut: 0.0
     box1_name: "01_victim_box"
-    box1_size: [0.0, 0.0, 0.0]      # TODO(경민): victim box 치수
+    box1_size: [0.30, 0.30, 0.30]   # 30 cm 정육면체, 위가 뚫린 빈 상자
     box1_open: true
-    box1_wall_t: 0.005              # TODO(경민)
-    box1_floor_t: 0.005             # TODO(경민)
+    box1_wall_t: 0.005              # TODO(경민): 벽 두께 실측
+    box1_floor_t: 0.005             # TODO(경민): 바닥 두께 실측
+    box1_top_cut: 0.05              # 윗부분이 헤져서 위 5 cm 의 점은 버림. arm 카메라일 때만

@@ -169,6 +169,8 @@ class BoxPoseNode(Node):
             min_inlier_ratio=p('min_inlier_ratio', 0.6),
             open_box_drop_inner=p('open_box_drop_inner', True))
         self.n_frames = p('n_frames', 5)
+        # 카메라 프레임 이름에 이 문자열이 있으면 arm 카메라로 보고 box{i}_top_cut 적용. 비우면 안 씀
+        self.top_cut_frame_key = p('top_cut_frame_key', 'arm')
         self.publish_markers = p('publish_markers', True)
         # 실시간 디버그 영상 주기 (초). 0 이면 추정할 때만. 구독자가 있을 때만 검출을 돌림
         self.debug_period = p('debug_period', 0.5)
@@ -186,16 +188,17 @@ class BoxPoseNode(Node):
                 p(f'box{i}_name', name),
                 list(p(f'box{i}_size', [0.0, 0.0, 0.0])),         # TODO(경민): L, W, H (m)
                 p(f'box{i}_open', is_open), p(f'box{i}_wall_t', 0.005),
-                p(f'box{i}_floor_t', 0.005)))
+                p(f'box{i}_floor_t', 0.005), p(f'box{i}_top_cut', 0.0)))
 
     # ---------------- 라이프사이클 ----------------
     def on_configure(self, state: State) -> TransitionCallbackReturn:
         """unconfigured → inactive: 파라미터 읽기, 상자 치수, 모델 로드, 발행자."""
         self.read_params()
         self.specs = {}
-        for i, (name, size, is_open, wall, floor) in enumerate(self.box_params):
+        for i, (name, size, is_open, wall, floor, top_cut) in enumerate(self.box_params):
             if len(size) == 3 and min(size) > 0:
-                self.specs[i] = BoxSpec(name, *map(float, size), is_open, wall, floor)
+                self.specs[i] = BoxSpec(name, *map(float, size), is_open, wall, floor,
+                                        float(top_cut))
             else:
                 self.get_logger().warning(f'{name}: box{i}_size 가 없어 이 상자는 추정하지 않음')
         if not self.specs:
@@ -417,6 +420,11 @@ class BoxPoseNode(Node):
             self.R_base_mount = tf_to_matrix(mount)[:3, :3]
         return self.calib.apply(T, self.camera_offset, self.R_base_mount)
 
+    def is_arm_camera(self, header):
+        """카메라 프레임(optical_frame 또는 영상 frame_id) 이름으로 arm 카메라인지 (top_cut 적용)."""
+        key = self.top_cut_frame_key
+        return bool(key) and key in (self.optical_frame or header.frame_id)
+
     def run(self):
         """한 번 추정. (성공 여부, JSON 또는 실패 이유). 결과가 나오면 self.last 갱신."""
         with self.run_lock:
@@ -448,7 +456,8 @@ class BoxPoseNode(Node):
                 continue
             dets = self.detector(img, self.conf)
             results.append(estimate_frame(dets, depth, self.k, T, self.specs, self.cloud_params,
-                                          self.fit_params, self.get_logger().info))
+                                          self.fit_params, self.get_logger().info,
+                                          self.is_arm_camera(color_msg.header)))
         if not results:
             return self.fail(errors[-1])
         boxes = merge_frames(results, self.fit_params)
