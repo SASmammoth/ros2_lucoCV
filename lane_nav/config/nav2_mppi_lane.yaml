@@ -134,9 +134,10 @@
     width: 3                            # /lane_grid 크기(3 m)와 같게
     height: 3
     resolution: 0.02                    # /lane_grid 와 같게
-    # 바퀴 외형 (대회 기준 "바퀴가 선에 닿으면", lane_path_node robot_front/rear/width 와 같음).
-    # 장애물은 collision_monitor 가 몸체 외형으로 봄
-    footprint: "[[0.292, 0.212], [0.292, -0.212], [-0.292, -0.212], [-0.292, 0.212]]"
+    # 바퀴 접지면 외형 (대회 기준 "바퀴가 선에 닿으면"). 12-21 실차: 앞뒤 ±0.292(바퀴 투영 전체)면 커브에서
+    # 필요한 폭(약 0.62 m)이 차로 폭(약 0.6 m)보다 커서 계속 104 -> 실제 접지면 앞뒤 ±0.18 로.
+    # 경로를 만드는 lane_path_node 는 ±0.292 그대로 (경로는 보수적으로). 장애물은 collision_monitor 가 몸체 외형으로
+    footprint: "[[0.18, 0.212], [0.18, -0.212], [-0.18, -0.212], [-0.18, 0.212]]"
     plugins: ["lane_layer", "inflation_layer"]
     # 흰 선 벽 (lane_grid_node 의 /lane_grid: 벽 100, 나머지 0). 롤링 지도에서도 odom 좌표로 겹침
     lane_layer:
