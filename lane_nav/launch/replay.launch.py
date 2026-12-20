@@ -80,10 +80,14 @@ def generate_launch_description():
         DeclareLaunchArgument('rate', default_value='1.0'),
         DeclareLaunchArgument('start', default_value='0.0', description='처음부터 건너뛸 초'),
         DeclareLaunchArgument('delay', default_value='3.0', description='노드가 뜬 뒤 재생까지 (초)'),
+        DeclareLaunchArgument('odom_frame', default_value='odom',
+                              description='격자 / 경로 좌표. bag 에는 FAST-LIO TF 가 없을 수 있어 기본 odom '
+                                          '(lane_nav.launch.py 기본은 lio_world)'),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(lane),
             launch_arguments={'cameras': 'false', 'pan': 'none', 'use_sim_time': 'true',
                               'use_depth': LaunchConfiguration('use_depth'),
+                              'odom_frame': LaunchConfiguration('odom_frame'),
                               'path': LaunchConfiguration('path')}.items()),
         OpaqueFunction(function=play),
     ])

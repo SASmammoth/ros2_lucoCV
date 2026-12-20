@@ -21,9 +21,9 @@ lane_nav.yaml 다음에 읽어 camera_correction_deg / mount_correction_deg 를 
 calib_tf:=true(기본)면 camera_calib_tf 가 같은 보정을 TF(robot_state_publisher URDF)에 넣는다
 → RViz · 모든 노드가 보정된 TF 를 보고, lane_grid_node 는 자체 보정을 끈다. 파일이 바뀌면 바로 반영.
 
-위치 / 회전 기준 프레임: odom_frame:=lio_world 면 격자 · 경로를 FAST-LIO(라이다 + IMU) 좌표로 (TF lio_world -> odom
-은 FAST-LIO 가 wheel_odom:=true 로 떠 있어야 있음). 비우면 lane_nav.yaml 값 (odom = 휠 오도메트리).
-회전할 때 휠 yaw 오차로 차선이 두꺼워지면 시험 (2026-12-21).
+위치 / 회전 기준 프레임 odom_frame: 기본 lio_world = 격자 · 경로를 FAST-LIO(라이다 + IMU) 좌표로 (2026-12-21 실차,
+회전할 때 휠 yaw 오차로 차선이 두꺼워지던 문제). TF lio_world -> odom 은 FAST-LIO 가 wheel_odom:=true 로 떠 있어야 있음.
+휠 오도메트리로: odom_frame:=odom. 빈 값('', bringup 의 lane_odom_frame 기본)도 lio_world.
 
 bag 재생 (노트북): ros2 bag play <bag> --clock ... 과 함께
     ros2 launch lane_nav lane_nav.launch.py cameras:=false pan:=none path:=false use_sim_time:=true
@@ -95,10 +95,8 @@ def cameras(context):
 
 
 def frame_override(context):
-    """odom_frame 인자를 주면 lane_grid_node / lane_path_node 의 odom_frame 을 덮는 파일 (비우면 [])."""
-    frame = LaunchConfiguration('odom_frame').perform(context).strip()
-    if not frame:
-        return []
+    """lane_grid_node / lane_path_node 의 odom_frame 을 덮는 파일. 빈 값이면 lio_world (기본)."""
+    frame = LaunchConfiguration('odom_frame').perform(context).strip() or 'lio_world'
     # dict 로 넘기면 /** 로 저장돼 노드 이름으로 적은 yaml 값에 밀림 -> 노드 이름을 적은 파일로
     f = tempfile.NamedTemporaryFile('w', prefix='lane_nav_frame_', suffix='.yaml', delete=False)
     f.write(''.join(f'{n}:\n  ros__parameters:\n    odom_frame: {frame}\n'
@@ -181,9 +179,9 @@ def generate_launch_description():
         DeclareLaunchArgument('use_depth', default_value='',
                               description='true / false 로 lane_grid_node 의 use_depth 를 덮어씀 '
                                           '(비우면 yaml). false = 깊이 없이 바닥 평면으로 투영'),
-        DeclareLaunchArgument('odom_frame', default_value='',
-                              description='격자 / 경로 좌표 프레임. lio_world = FAST-LIO (라이다 + IMU), '
-                                          '비우면 lane_nav.yaml (odom = 휠)'),
+        DeclareLaunchArgument('odom_frame', default_value='lio_world',
+                              description='격자 / 경로 좌표 프레임. lio_world (기본, 비워도) = FAST-LIO '
+                                          '(라이다 + IMU) / odom = 휠 오도메트리'),
         DeclareLaunchArgument('grid', default_value='true', description='lane_grid_node'),
         DeclareLaunchArgument('autostart', default_value='true',
                               description='true: 격자 / 경로 노드가 바로 활성. false: 비활성으로 대기 '
