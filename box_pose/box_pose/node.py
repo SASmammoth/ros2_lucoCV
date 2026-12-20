@@ -12,7 +12,8 @@
                             (헤드 말고 다른 카메라는 ~/<이름>/debug/...)
 
 깊이 카메라 여러 대 (cameras 파라미터, 기본 head + wrist): 카메라마다 n_frames 장으로 따로 추정한 뒤
-상자 종류마다 하나만 남김 (ok → rms 작은 것). 앞 카메라(헤드)가 찾은 자세는 다음 카메라의 추가
+상자 종류마다 하나만 남김. cameras 순서가 우선순위: 헤드가 ok 로 찾으면 헤드 결과, 헤드에 없거나 ok 가
+아닐 때만 손목 결과. 앞 카메라(헤드)가 찾은 자세는 다음 카메라의 추가
 시작점으로 씀 (손목이 윗부분만 볼 때 앞 / 뒤 벽을 헷갈리지 않게). 영상이 안 들어오는 카메라는 건너뜀.
 헤드는 lane_nav 장착 보정을 쓰고, 손목은 top_cut(헤진 윗부분 버림)과 바닥 보정(floor.py: 프레임마다
 깊이의 바닥 면으로 카메라 기울기·높이를 바로잡음, 팔 오차 대응)을 씀.
@@ -579,7 +580,7 @@ class BoxPoseNode(Node):
             self.get_logger().warning(e)
         for name, fix in floor_log.items():
             self.get_logger().info(f'{name}: {fix.describe()}')
-        boxes = merge_cameras(found)
+        boxes = merge_cameras(found, self.camera_names)    # cameras 순서 = 우선순위
         for box in boxes:
             if not box.ok:
                 self.get_logger().warning(f'{box.spec.name} ({box.camera}): {box.reason}')

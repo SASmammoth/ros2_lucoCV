@@ -121,15 +121,18 @@ def merge_frames(frames, fit_params, max_pos_std=0.01, max_theta_std_deg=3.0):
     return out
 
 
-def merge_cameras(boxes):
+def merge_cameras(boxes, priority=('head', 'wrist')):
     """
     여러 카메라의 결과(각각 merge_frames 한 것)에서 상자 종류마다 하나만 남김.
 
     경기장에 같은 종류 상자는 하나뿐이라고 보고, 위치가 달라도(한 카메라가 잘못 맞춘 경우) 하나만.
-    고르는 순서: ok → rms 작은 것 → 점 많은 것.
+    고르는 순서: ok → priority 앞쪽 카메라 (헤드가 더 정확하므로 헤드가 찾으면 헤드, 손목에서만
+    찾으면 손목) → rms 작은 것 → 점 많은 것. priority 에 없는 카메라는 맨 뒤.
     """
+    rank = {name: i for i, name in enumerate(priority)}
     out = {}
-    for box in sorted(boxes, key=lambda b: (not b.ok, b.rms, -b.n_points)):
+    for box in sorted(boxes, key=lambda b: (not b.ok, rank.get(b.camera, len(rank)), b.rms,
+                                            -b.n_points)):
         out.setdefault(box.class_id, box)
     return list(out.values())
 
