@@ -47,13 +47,14 @@ def order_of(spec, tol):
 
 
 def estimate_frame(dets, depth, k, T, specs, cloud_params, fit_params, log=None, top_cut=False,
-                   camera=''):
+                   camera='', seeds=None):
     """
     dets: Detector 결과. specs: {class_id: BoxSpec}. T: base ← camera optical (4×4).
 
     top_cut: True 면 spec.top_cut 만큼 윗부분 점을 버림 (arm 카메라처럼 위에서 내려다볼 때).
     헤드 카메라는 낮아서 키 큰 상자의 위쪽이 안 보이므로 False.
     camera: 결과(Box.camera)에 적을 카메라 이름.
+    seeds: {class_id: [(x, y, θ), ...]} 추가 시작점 (앞서 처리한 카메라의 결과).
     """
     boxes = []
     for class_id, score, mask in dets:
@@ -65,7 +66,7 @@ def estimate_frame(dets, depth, k, T, specs, cloud_params, fit_params, log=None,
         cut_spec = spec if top_cut else replace(spec, top_cut=0.0)
         pts = preprocess(transform(cam, T), cut_spec, fit_params.floor_z,
                          cloud_params.z_floor, cloud_params.max_points)
-        res = fit_box(pts, T[:2, 3], spec, fit_params)
+        res = fit_box(pts, T[:2, 3], spec, fit_params, (seeds or {}).get(class_id, ()))
         if res is None:
             if log:
                 log(f'{spec.name}: too few points ({len(pts)})')
@@ -122,18 +123,24 @@ def merge_frames(frames, fit_params, max_pos_std=0.01, max_theta_std_deg=3.0):
 
 def merge_cameras(boxes):
     """
-    여러 카메라의 결과(각각 merge_frames 한 것)에서 같은 상자는 하나만 남김.
+    여러 카메라의 결과(각각 merge_frames 한 것)에서 상자 종류마다 하나만 남김.
 
-    같은 클래스이고 가까운(긴 변의 절반 이내) 것을 같은 상자로 보고 ok → 점 많은 것 → rms 작은 것
-    을 고름 (가까이서 본 손목 카메라가 보통 점이 많음. 점은 max_points 로 잘려 같을 수 있음).
+    경기장에 같은 종류 상자는 하나뿐이라고 보고, 위치가 달라도(한 카메라가 잘못 맞춘 경우) 하나만.
+    고르는 순서: ok → rms 작은 것 → 점 많은 것.
     """
-    out = []
-    for box in sorted(boxes, key=lambda b: (not b.ok, -b.n_points, b.rms)):
-        near = max(box.spec.L, box.spec.W) / 2
-        if not any(o.class_id == box.class_id
-                   and np.linalg.norm(o.beta[:2] - box.beta[:2]) < near for o in out):
-            out.append(box)
-    return out
+    out = {}
+    for box in sorted(boxes, key=lambda b: (not b.ok, b.rms, -b.n_points)):
+        out.setdefault(box.class_id, box)
+    return list(out.values())
+
+
+def seeds_from(boxes):
+    """ok 인 결과 → 다음 카메라의 추가 시작점 {class_id: [β, ...]}."""
+    seeds = {}
+    for box in boxes:
+        if box.ok:
+            seeds.setdefault(box.class_id, []).append(box.beta.copy())
+    return seeds
 
 
 def select_boxes(boxes, class_name=''):
@@ -147,4 +154,4 @@ def select_boxes(boxes, class_name=''):
 
 
 __all__ = ['Box', 'BoxSpec', 'CloudParams', 'FitParams', 'estimate_frame', 'merge_cameras',
-           'merge_frames', 'select_boxes']
+           'merge_frames', 'seeds_from', 'select_boxes']

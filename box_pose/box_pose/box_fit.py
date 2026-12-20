@@ -254,12 +254,18 @@ def validate(res, params):
     return True, ''
 
 
-def fit_box(points, camera_xy, spec, params=FitParams()):
-    """점 → 자세. 점이 min_points 보다 적으면 None."""
+def fit_box(points, camera_xy, spec, params=FitParams(), seeds=()):
+    """
+    점 → 자세. 점이 min_points 보다 적으면 None.
+
+    seeds: 추가 시작점 (x, y, θ) 들. 다른 카메라가 이미 찾은 자세를 주면, 점이 적어
+    앞 벽 / 뒤 벽을 헷갈리는 경우(손목 카메라가 상자 윗부분만 볼 때)에 맞는 쪽을 고름.
+    """
     if len(points) < params.min_points:
         return None
-    best = min((levenberg_marquardt(points, g, spec, params)
-                for g in initial_guesses(points, camera_xy, spec, params)),
+    guesses = initial_guesses(points, camera_xy, spec, params)
+    guesses += [np.array(s, float) for s in seeds]
+    best = min((levenberg_marquardt(points, g, spec, params) for g in guesses),
                key=lambda res: res.cost)
     if spec.open and params.open_box_drop_inner:
         keep = ~inner_content(points, best.beta, spec, params)
