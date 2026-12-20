@@ -30,7 +30,9 @@
     제어기가 목표를 거부/중단하면(충돌 예상, 진행 없음) retry_delay 뒤 다시. 중단이 clear_time 동안 없으면 정상으로 봄.
     중단 코드가 rescan_codes(기본 104 = 제어기가 갈 궤적을 못 찾음, MPPI 차선 지도 코너)면 lane_path_node ~/scan 으로
     카메라를 좌우 끝까지 훑게 하고 rescan_wait 뒤 다시 (격자가 옆 / 코너 출구를 다시 봐서 경로가 바뀜).
-    한 번 막힐 때 rescan_max 번까지.
+    한 번 막힐 때 rescan_max 번까지. 훑는 동안 backup_dist 만큼 살짝 후진 (진행 반대쪽 = base_footprint +x,
+    라이다 쪽): backup_cmd_topic 으로 backup_speed 를 내고 odom 으로 backup_dist 를 재서 멈춤 (backup_timeout).
+    후진 쪽은 지나온 길이라 비어 있다고 봄 (라이다를 안 쓰면 그쪽 장애물은 못 봄). backup_dist 0 이면 안 함.
     중단이 hold_timeout 넘게 이어지면 실패 (장애물이 비키길 기다림)
 
   팬 (pan_mode)
@@ -61,7 +63,8 @@ import time
 
 from action_msgs.msg import GoalStatus
 from nav2_msgs.action import FollowPath
-from nav_msgs.msg import OccupancyGrid, Path
+from geometry_msgs.msg import TwistStamped
+from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from rcl_interfaces.msg import SetParametersResult
 import rclpy
 from rclpy.action import ActionClient
@@ -119,6 +122,12 @@ class LaneDrive(Node):
         self.rescan_codes = list(p('rescan_codes', [104]).value)
         self.rescan_max = p('rescan_max', 2).value
         self.rescan_wait = p('rescan_wait', 4.5).value   # lane_path_node pan_rescan_time(4) + 여유
+        # 104 로 끼면 살짝 후진 (위 docstring). drive_guard 가 0.17 m/s 아래 명령은 올리므로 그 값으로
+        self.backup_dist = p('backup_dist', 0.08).value
+        self.backup_speed = p('backup_speed', 0.17).value
+        self.backup_timeout = p('backup_timeout', 2.0).value
+        backup_topic = p('backup_cmd_topic', '/lane/cmd_vel_raw').value
+        odom_topic = p('odom_topic', '/diff_drive_controller/odom').value
         self.flip = p('flip_yaw', True).value
         # 팬 / 팔 (위 docstring)
         self.pan_mode = p('pan_mode', 'none').value
@@ -157,6 +166,11 @@ class LaneDrive(Node):
         self.path_stop = self.create_client(Trigger, f'/{self.path_node}/stop')
         self.path_scan = self.create_client(Trigger, f'/{self.path_node}/scan')
         self.rescans = 0                # 지금 막힘에서 훑은 횟수
+        self.backup_pub = self.create_publisher(TwistStamped, backup_topic, 10)
+        self.create_subscription(Odometry, odom_topic, self.on_odom, 10)
+        self.odom_xy = None             # 마지막 odom 위치
+        self.backup_from = None         # 후진 시작 위치 (None = 후진 중 아님)
+        self.backup_t0 = 0.0
         self.grid_reset = self.create_client(Trigger, f'/{self.grid_node}/reset')
         self.arm_release = self.create_client(Trigger, arm_rel) if arm_rel else None
         self.arm_acquire = self.create_client(Trigger, arm_acq) if arm_acq else None
@@ -259,6 +273,9 @@ class LaneDrive(Node):
         self.path = msg
         self.path_t = self.now()
 
+    def on_odom(self, msg):
+        self.odom_xy = (msg.pose.pose.position.x, msg.pose.pose.position.y)
+
     def on_grid(self, msg):
         self.grid_t = self.now()
 
@@ -356,6 +373,7 @@ class LaneDrive(Node):
         self.step, self.step_t, self.step_fut = step, self.now(), fut
 
     def end(self, text, warn=False, stop_path=True):
+        self.stop_backup()
         self.cancel_goal()
         if stop_path and self.path_stop.service_is_ready():
             self.path_stop.call_async(Trigger.Request())
@@ -410,6 +428,7 @@ class LaneDrive(Node):
                          warn=True)
             return
 
+        self.tick_backup(t)
         st = self.lane_state
         if st == 'DONE':
             if self.reset_on_finish:
@@ -611,17 +630,56 @@ class LaneDrive(Node):
         self.get_logger().warn(f'{why} ({self.aborts}번째, {blocked:.0f}초째 막힘)')
         if blocked > self.hold_timeout:
             self.end(f'failed: {self.hold_timeout:.0f}초 넘게 막힘 ({why})', warn=True)
-        elif code in self.rescan_codes and self.rescans < self.rescan_max and \
-                self.path_scan.service_is_ready():
+        elif code in self.rescan_codes and self.rescans < self.rescan_max:
             self.rescans += 1
-            self.path_scan.call_async(Trigger.Request())
-            self.retry_at = self.now() + self.rescan_wait
-            self.get_logger().info(f'카메라로 다시 보기 ({self.rescans}/{self.rescan_max}): '
-                                   f'{self.rescan_wait:.1f}초 뒤 다시 출발')
-            self.status(f'stopped: {why} -> 카메라로 다시 보는 중'[:120])
+            what = []
+            wait = self.retry_delay
+            if self.start_backup():
+                what.append(f'{self.backup_dist * 100:.0f} cm 후진')
+                wait = max(wait, self.backup_timeout + 0.3)
+            if self.path_scan.service_is_ready():
+                self.path_scan.call_async(Trigger.Request())
+                what.append('카메라로 다시 보기')
+                wait = max(wait, self.rescan_wait)
+            self.retry_at = self.now() + wait
+            self.get_logger().info(f'끼임 복구 ({self.rescans}/{self.rescan_max}): '
+                                   f'{", ".join(what) or "재시도만"}, {wait:.1f}초 뒤 다시 출발')
+            self.status(f'stopped: {why} -> {" + ".join(what) or "재시도"}'[:120])
         else:
             self.retry_at = self.now() + self.retry_delay
             self.status(f'stopped: {why}'[:120])
+
+    # ---------------- 끼임 복구: 살짝 후진 ----------------
+    def start_backup(self):
+        if self.backup_dist <= 0.0 or self.odom_xy is None:
+            return False
+        self.backup_from, self.backup_t0 = self.odom_xy, self.now()
+        return True
+
+    def tick_backup(self, t):
+        """후진 중이면 backup_speed (base_footprint +x = 진행 반대쪽), backup_dist 를 가거나 시간 넘으면 멈춤."""
+        if self.backup_from is None:
+            return
+        moved = 0.0 if self.odom_xy is None else \
+            ((self.odom_xy[0] - self.backup_from[0]) ** 2
+             + (self.odom_xy[1] - self.backup_from[1]) ** 2) ** 0.5
+        if moved >= self.backup_dist or t - self.backup_t0 > self.backup_timeout:
+            self.get_logger().info(f'후진 끝: {moved * 100:.1f} cm ({t - self.backup_t0:.1f}초)')
+            self.stop_backup()
+            return
+        self.publish_backup(self.backup_speed)
+
+    def stop_backup(self):
+        if self.backup_from is not None:
+            self.backup_from = None
+            self.publish_backup(0.0)
+
+    def publish_backup(self, vx):
+        m = TwistStamped()
+        m.header.stamp = self.get_clock().now().to_msg()
+        m.header.frame_id = 'base_footprint'
+        m.twist.linear.x = float(vx)
+        self.backup_pub.publish(m)
 
     def cancel_goal(self):
         self.cancel_seq = self.goal_seq     # 지금까지 보낸 목표는 모두 취소 대상

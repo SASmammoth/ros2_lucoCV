@@ -68,6 +68,8 @@ def nodes(context):
     managed = ['lane/collision_monitor'] if use_cm else []
     if lc('manage_lane_nodes') == 'true':
         managed += ['lane_grid_node', 'lane_path_node']
+    # 제어기 명령 (lane_drive 끼임 후진도 같은 곳 -> collision_monitor 를 거침)
+    cmd_raw = '/lane/cmd_vel_raw' if use_cm else lc('cmd_out')
     sources = 'lidar_mark lidar_clear depth_mark' if use_lidar else 'depth_mark'
     over = (f'/lane/collision_monitor:\n  ros__parameters:\n'
             f'    lidar.enabled: {"true" if use_lidar else "false"}\n'
@@ -80,6 +82,7 @@ def nodes(context):
             f'    drive_mode: {mode}\n'
             f'    managed_nodes: {managed}\n'
             f'    stop_guard: "{"lane/collision_monitor" if use_cm else ""}"\n'
+            f'    backup_cmd_topic: "{cmd_raw}"\n'
             f'    mppi_server: "{"lane_mppi/controller_server" if with_mppi else ""}"\n'
             f'    mppi_lane_server: "{"lane_mppi_lane/controller_server" if with_mppi else ""}"\n'
             f'    mppi_1218_server: "{"lane_mppi_1218/controller_server" if with_mppi else ""}"\n'
@@ -93,7 +96,6 @@ def nodes(context):
     # 모든 노드에 같은 파일 목록 (노드는 자기 이름 아래 값만 읽음). 뒤 파일이 앞을 덮음
     files = [lc('rpp_params'), lc('mppi_params'), lc('mppi_lane_params'), lc('mppi_1218_params'),
              lc('params'), f.name]
-    cmd_raw = '/lane/cmd_vel_raw' if use_cm else lc('cmd_out')
     out = [
         Node(package='nav2_controller', executable='controller_server', name='controller_server',
              namespace='lane', output='screen', parameters=files,

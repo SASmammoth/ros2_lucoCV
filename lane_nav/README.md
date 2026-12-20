@@ -179,6 +179,8 @@ ros2 topic echo /camera_calib/status
 - 제어기가 error_code 104(갈 수 있는 궤적 없음, 주로 MPPI 차선 지도 모드 코너)로 멈추면 `lane_drive` 가
   `lane_path_node` `~/scan` 으로 카메라 팬을 좌우 끝까지 한 번 훑게 하고(약 4 초) 다시 출발한다 (막힐 때마다 2 번까지,
   `lane_drive.yaml` `rescan_codes` / `rescan_max` / `rescan_wait`, `lane_nav.yaml` `pan_rescan_time`).
+  훑는 동안 진행 반대쪽(라이다 쪽)으로 `backup_dist`(8 cm) 후진 (odom 으로 재서 멈춤, 제어기와 같은 명령 토픽이라
+  collision_monitor 를 거침. 라이다를 안 쓰면 그쪽 장애물은 못 봄 — 지나온 길이라 비어 있다고 봄). 0 이면 안 함.
 
 ```bash
 ros2 launch luco_bringup luco.launch.py with_cameras:=false use_mock_arm:=true pan_fixed:=false
