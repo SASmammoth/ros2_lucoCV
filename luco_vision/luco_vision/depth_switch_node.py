@@ -6,6 +6,9 @@
   wrist 카메라 /camera/camera ← /box_pose_node
 
 사용하는 노드 중 하나라도 active 면 그 카메라의 enable_depth 를 true, 모두 아니면 off_delay 초 뒤 false.
+상태 토픽 사용자 (<cam>.status_users, std_msgs/String, 마지막 값 유지): 값이 'running' 으로 시작하면 사용 중.
+  head 기본 /camera_calib/status (lane_nav camera_calib_tf: 카메라 보정이 깊이로 바닥을 잼, 2026-12-21 —
+  없으면 차선 주행 중이 아닐 때 깊이가 꺼져 있어 보정이 '60초 안에 못 끝남' 으로 실패)
 realsense2_camera 의 enable_depth 는 실행 중에 바꿀 수 있는 파라미터 (스테레오 모듈만 다시 켜지고
 컬러는 그대로). 켜는 데 1~2 초 걸림.
 
@@ -29,7 +32,12 @@ from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
 from rcl_interfaces.srv import GetParameters, SetParameters
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from std_msgs.msg import String
 
+DEFAULT_STATUS_USERS = {
+    'head': ['/camera_calib/status'],
+}
 DEFAULT_USERS = {
     'head': ('/head/camera', ['/box_pose_node', '/lane_grid_node']),
     'wrist': ('/camera/camera', ['/box_pose_node']),
@@ -60,13 +68,23 @@ class DepthSwitch(Node):
         self.off_delay = self.declare_parameter('off_delay', 3.0).value
         self.cams = {}
         self.states = {}                    # 사용 노드 → 최근 상태 id
+        self.status_busy = {}               # 상태 토픽 → 'running' 중인지
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         for cam in cams:
             node, users = DEFAULT_USERS.get(cam, (f'/{cam}/camera', []))
             node = self.declare_parameter(f'{cam}.camera_node', node).value.rstrip('/')
             users = [u.rstrip('/') for u in
                      self.declare_parameter(f'{cam}.users', users).value]
+            status_users = [t for t in self.declare_parameter(
+                f'{cam}.status_users', DEFAULT_STATUS_USERS.get(cam, [''])).value if t]
+            for topic in status_users:
+                if topic not in self.status_busy:
+                    self.status_busy[topic] = False
+                    self.create_subscription(String, topic,
+                                             lambda msg, t=topic: self.on_status(t, msg), latched)
             self.cams[cam] = {
-                'node': node, 'users': users, 'off_since': time.monotonic(), 'depth': None,
+                'node': node, 'users': users, 'status_users': status_users,
+                'off_since': time.monotonic(), 'depth': None,
                 'get': self.create_client(GetParameters, f'{node}/get_parameters'),
                 'set': self.create_client(SetParameters, f'{node}/set_parameters'),
                 'busy': False,
@@ -81,7 +99,14 @@ class DepthSwitch(Node):
                               for u in self.states}
         self.create_timer(self.period, self.tick)
         self.get_logger().info('깊이 스위치: ' + ', '.join(
-            f'{c} {v["node"]} ← {v["users"]}' for c, v in self.cams.items()))
+            f'{c} {v["node"]} ← {v["users"] + v["status_users"]}' for c, v in self.cams.items()))
+
+    def on_status(self, topic, msg):
+        busy = msg.data.startswith('running')
+        if busy != self.status_busy[topic]:
+            self.get_logger().info(f'{topic}: {"사용 중" if busy else "끝"} ({msg.data[:40]})')
+        self.status_busy[topic] = busy
+        self.update(time.monotonic())
 
     def on_event(self, user, msg):
         self.states[user] = msg.goal_state.id
@@ -111,7 +136,8 @@ class DepthSwitch(Node):
     def update(self, now):
         """사용 노드 상태 → 카메라마다 원하는 깊이 상태를 정하고, 아는 값과 다르면 설정."""
         for name, cam in self.cams.items():
-            active = sum(self.states[u] == State.PRIMARY_STATE_ACTIVE for u in cam['users'])
+            active = sum(self.states[u] == State.PRIMARY_STATE_ACTIVE for u in cam['users']) + \
+                sum(self.status_busy[t] for t in cam['status_users'])
             if active:
                 cam['off_since'] = None
             elif cam['off_since'] is None:
@@ -145,7 +171,8 @@ class DepthSwitch(Node):
         value = ParameterValue(type=ParameterType.PARAMETER_BOOL, bool_value=on)
         future = cam['set'].call_async(SetParameters.Request(
             parameters=[Parameter(name='enable_depth', value=value)]))
-        active = [u for u in cam['users'] if self.states[u] == State.PRIMARY_STATE_ACTIVE]
+        active = [u for u in cam['users'] if self.states[u] == State.PRIMARY_STATE_ACTIVE] + \
+            [t for t in cam['status_users'] if self.status_busy[t]]
 
         def done(f):
             cam['busy'] = False
