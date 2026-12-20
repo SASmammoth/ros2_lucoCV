@@ -1,0 +1,178 @@
+"""
+깊이 스트림 켜고 끄기 (depth_switch_node): 깊이를 쓰는 라이프사이클 노드가 active 일 때만 D435 깊이를 켬.
+
+깊이를 쓰는 노드 (기본값):
+  head  카메라 /head/camera   ← /box_pose_node (상자 위치 인식), /lane_grid_node (2D 주행)
+  wrist 카메라 /wrist/camera  ← /box_pose_node
+
+사용하는 노드 중 하나라도 active 면 그 카메라의 enable_depth 를 true, 모두 아니면 off_delay 초 뒤 false.
+realsense2_camera 의 enable_depth 는 실행 중에 바꿀 수 있는 파라미터 (스테레오 모듈만 다시 켜지고
+컬러는 그대로). 켜는 데 1~2 초 걸림.
+
+사용 노드 상태는 각 노드의 ~/transition_event (rclpy 라이프사이클 노드가 자동으로 냄) 로 바로 알고,
+period 마다 ~/get_state 로도 확인 (이 노드가 늦게 떠도, 이벤트를 놓쳐도 맞춰짐).
+카메라 쪽도 period 마다 enable_depth 를 읽어 다르면 다시 설정 (카메라가 다시 켜져도 맞춰짐).
+사용 노드가 없거나 응답이 없으면 active 가 아닌 것으로 봄.
+
+사용:
+    ros2 run luco_vision depth_switch_node
+    ros2 run luco_vision depth_switch_node --ros-args -p wrist.camera_node:=/camera/camera
+
+이 노드가 없으면 깊이는 카메라를 띄운 설정(보통 켜짐) 그대로.
+"""
+import time
+
+import rclpy
+from lifecycle_msgs.msg import State, TransitionEvent
+from lifecycle_msgs.srv import GetState
+from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
+from rcl_interfaces.srv import GetParameters, SetParameters
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+
+DEFAULT_USERS = {
+    'head': ('/head/camera', ['/box_pose_node', '/lane_grid_node']),
+    'wrist': ('/wrist/camera', ['/box_pose_node']),
+}
+
+
+def want_depth(active_users, off_since, now, off_delay):
+    """
+    깊이를 True(켬) / False(끔) / None(그대로) 중 어떻게 할지.
+
+    active_users: 지금 active 인 사용 노드 수. off_since: 마지막으로 사용자가 없어진 시각
+    (사용자가 있으면 None). 작업 전환(상자 → 주행) 사이에 껐다 켜지 않게, 사용자가 없어진 뒤
+    off_delay 동안은 그대로 둠 (켜져 있으면 켠 채로, 꺼져 있으면 켜지 않음).
+    """
+    if active_users > 0:
+        return True
+    if off_since is not None and now - off_since < off_delay:
+        return None
+    return False
+
+
+class DepthSwitch(Node):
+
+    def __init__(self):
+        super().__init__('depth_switch_node')
+        cams = self.declare_parameter('cameras', list(DEFAULT_USERS)).value
+        self.period = self.declare_parameter('period', 1.0).value
+        self.off_delay = self.declare_parameter('off_delay', 3.0).value
+        self.cams = {}
+        self.states = {}                    # 사용 노드 → 최근 상태 id
+        for cam in cams:
+            node, users = DEFAULT_USERS.get(cam, (f'/{cam}/camera', []))
+            node = self.declare_parameter(f'{cam}.camera_node', node).value.rstrip('/')
+            users = [u.rstrip('/') for u in
+                     self.declare_parameter(f'{cam}.users', users).value]
+            self.cams[cam] = {
+                'node': node, 'users': users, 'off_since': time.monotonic(), 'depth': None,
+                'get': self.create_client(GetParameters, f'{node}/get_parameters'),
+                'set': self.create_client(SetParameters, f'{node}/set_parameters'),
+                'busy': False,
+            }
+            for user in users:
+                if user in self.states:
+                    continue
+                self.states[user] = State.PRIMARY_STATE_UNKNOWN
+                self.create_subscription(TransitionEvent, f'{user}/transition_event',
+                                         lambda msg, u=user: self.on_event(u, msg), 10)
+        self.state_clients = {u: self.create_client(GetState, f'{u}/get_state')
+                              for u in self.states}
+        self.create_timer(self.period, self.tick)
+        self.get_logger().info('깊이 스위치: ' + ', '.join(
+            f'{c} {v["node"]} ← {v["users"]}' for c, v in self.cams.items()))
+
+    def on_event(self, user, msg):
+        self.states[user] = msg.goal_state.id
+        self.update(time.monotonic())
+
+    def poll_states(self):
+        for user, client in self.state_clients.items():
+            if not client.service_is_ready():
+                self.states[user] = State.PRIMARY_STATE_UNKNOWN     # 노드 없음
+                continue
+            future = client.call_async(GetState.Request())
+            future.add_done_callback(lambda f, u=user: self.on_state(u, f))
+
+    def on_state(self, user, future):
+        res = future.result()
+        if res is not None:
+            self.states[user] = res.current_state.id
+            self.update(time.monotonic())
+
+    def tick(self):
+        self.poll_states()
+        now = time.monotonic()
+        self.update(now)
+        for cam in self.cams.values():
+            self.read_depth(cam)
+
+    def update(self, now):
+        """사용 노드 상태 → 카메라마다 원하는 깊이 상태를 정하고, 아는 값과 다르면 설정."""
+        for name, cam in self.cams.items():
+            active = sum(self.states[u] == State.PRIMARY_STATE_ACTIVE for u in cam['users'])
+            if active:
+                cam['off_since'] = None
+            elif cam['off_since'] is None:
+                cam['off_since'] = now
+            want = want_depth(active, cam['off_since'], now, self.off_delay)
+            if want is not None and cam['depth'] is not None and cam['depth'] != want:
+                self.set_depth(name, cam, want)
+
+    def read_depth(self, cam):
+        """카메라의 지금 enable_depth (카메라가 다시 켜져서 바뀐 것도 알도록 주기적으로 읽음)."""
+        if not cam['get'].service_is_ready():
+            cam['depth'] = None
+            return
+        future = cam['get'].call_async(GetParameters.Request(names=['enable_depth']))
+
+        def done(f):
+            res = f.result()
+            ok = res is not None and res.values
+            if ok and res.values[0].type == ParameterType.PARAMETER_BOOL:
+                if cam['depth'] is None:
+                    self.get_logger().info(
+                        f'{cam["node"]} enable_depth={res.values[0].bool_value} (연결됨)')
+                cam['depth'] = res.values[0].bool_value
+                self.update(time.monotonic())
+        future.add_done_callback(done)
+
+    def set_depth(self, name, cam, on):
+        if cam['busy'] or not cam['set'].service_is_ready():
+            return
+        cam['busy'] = True
+        value = ParameterValue(type=ParameterType.PARAMETER_BOOL, bool_value=on)
+        future = cam['set'].call_async(SetParameters.Request(
+            parameters=[Parameter(name='enable_depth', value=value)]))
+        active = [u for u in cam['users'] if self.states[u] == State.PRIMARY_STATE_ACTIVE]
+
+        def done(f):
+            cam['busy'] = False
+            res = f.result()
+            if res is not None and res.results and res.results[0].successful:
+                cam['depth'] = on
+                self.get_logger().info(
+                    f'{name} 깊이 {"켬" if on else "끔"} ({", ".join(active) or "사용 노드 없음"})')
+            else:
+                reason = res.results[0].reason if res is not None and res.results else '응답 없음'
+                self.get_logger().warning(f'{name} enable_depth={on} 실패: {reason}')
+        future.add_done_callback(done)
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = None
+    try:
+        node = DepthSwitch()
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        if node is not None:
+            node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()

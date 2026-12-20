@@ -5,6 +5,9 @@
     ros2 launch lane_nav lane_nav.launch.py
 
 손목 카메라도 팀원 설정(컬러 640x480x15)으로 같이 띄운다 (GUI 영상 유지). 끄려면 wrist:=false.
+깊이 켜고 끄기: depth_switch_node(luco_vision) 가 깊이를 쓰는 라이프사이클 노드가 active 일 때만 켬
+  헤드 ← lane_grid_node(2D 주행), box_pose_node / 손목(/camera/camera) ← box_pose_node.
+  depth_switch:=false 면 예전처럼 헤드 깊이 항상 켬, 손목 깊이 끔.
 카메라 TF: 드라이버 프레임(head_d435_*, wrist_d435_*)을 URDF head_camera_link / wrist_camera_link 에
 정적 TF 로 붙인다 (luco_vision/camera_frames.py). 영상 frame_id 로 base_link 까지 이어짐.
 카메라 노출 / 화이트밸런스 고정: auto_exposure:=false exposure:=<값> gain:=<값> auto_wb:=false white_balance:=<값>
@@ -74,10 +77,16 @@ def cameras(context):
             namespace='camera', name='camera', output='screen',
             parameters=[{'camera_name': camera_name('wrist'), 'serial_no': lc('wrist_serial'),
                          'enable_color': True, 'enable_depth': False,
+                         'align_depth.enable': True,     # 깊이는 depth_switch_node 가 켤 때만
                          'enable_infra1': False, 'enable_infra2': False,
                          'rgb_camera.color_profile': '640x480x15',
                          '.camera.color.image_raw.compressed.jpeg_quality': JPEG_QUALITY}]))
         nodes.append(static_tf_node('wrist'))       # wrist_camera_link → wrist_d435_link
+    if lc('depth_switch') == 'true':
+        nodes.append(Node(
+            package='luco_vision', executable='depth_switch_node', output='screen',
+            parameters=[{'cameras': ['head', 'wrist'] if lc('wrist') == 'true' else ['head'],
+                         'wrist.camera_node': '/camera/camera'}]))
     return nodes
 
 
@@ -127,6 +136,8 @@ def generate_launch_description():
         DeclareLaunchArgument('wrist', default_value='true', description='손목 카메라도 (팀원 설정)'),
         DeclareLaunchArgument('head_serial', default_value='233522070244'),
         DeclareLaunchArgument('wrist_serial', default_value='233522070302'),
+        DeclareLaunchArgument('depth_switch', default_value='true',
+                              description='깊이는 사용 노드(lane_grid / box_pose)가 active 일 때만'),
         DeclareLaunchArgument('color_profile', default_value='848x480x15'),
         DeclareLaunchArgument('depth_profile', default_value='848x480x15'),
         DeclareLaunchArgument('auto_exposure', default_value='true'),
