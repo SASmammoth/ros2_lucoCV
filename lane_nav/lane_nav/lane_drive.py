@@ -33,7 +33,10 @@
     으로 카메라를 좌우 끝까지 훑게 함 (격자가 옆 / 코너 출구를 다시 봄). 훑는 동안에도 retry_delay 뒤 목표를 다시
     보내 제어기가 계속 시도함 (MPPI 는 매번 궤적을 새로 뽑아서 계속 시도하면 결국 지나가는 경우가 많음, 실차 12-21).
     훑기는 한 번 막힐 때 rescan_max 번까지, 훑는 중(rescan_wait)에는 다시 부르지 않음.
-    이 코드의 막힘은 rescan_hold_timeout(120 초), 그 밖은 hold_timeout(15 초) 넘으면 실패.
+    이 코드의 막힘은 rescan_hold_timeout(60 초), 그 밖은 hold_timeout(15 초) 넘으면 실패.
+    단 MPPI 모드에서 104 막힘이 rescan_hold_timeout 을 넘으면 실패 대신 RPP 로 잠깐 (rpp_assist_time 1 초):
+      RPP 제어기도 활성 -> 같은 경로를 RPP 로 rpp_assist_time 동안 -> RPP 끄고 MPPI 로 돌아옴, 막힘 시간 처음부터.
+      RPP 는 차선 지도를 안 보고 경로만 따라가서 빠듯한 구간을 지나감. 한 주행에 rpp_assist_max 번까지, 넘으면 실패.
     (기본 끔) 훑는 동안 지나온 차로 중심선을 따라 backup_dist 만큼 후진:
       주행 중 /lane/path 마다 crumb_ahead 앞 점(이미 차로 가운데로 들어간 점)을 모아 두고(crumbs),
       로봇 뒤쪽(base_footprint +x, 라이다 쪽)에 있는 점들을 lane_drive 가 직접 따라감 (차로 방향 + 중심선 쪽으로
@@ -132,7 +135,7 @@ class LaneDrive(Node):
         self.rescan_codes = list(p('rescan_codes', [104]).value)
         self.rescan_max = p('rescan_max', 2).value
         self.rescan_wait = p('rescan_wait', 4.5).value   # 훑는 시간: pan_rescan_time(4) + 여유
-        self.rescan_hold = p('rescan_hold_timeout', 120.0).value   # rescan_codes 막힘은 이만큼 넘어야 실패
+        self.rescan_hold = p('rescan_hold_timeout', 60.0).value   # rescan_codes 막힘은 이만큼 넘어야 실패
         # 104 로 끼면 지나온 중심선을 따라 후진 (위 docstring)
         self.backup_dist = p('backup_dist', 0.0).value          # 12-21 기본 끔 (실차에서 선을 넘음)
         self.backup_speed = p('backup_speed', 0.17).value        # drive_guard 가 0.17 m/s 아래는 올림
@@ -183,6 +186,12 @@ class LaneDrive(Node):
         self.path_stop = self.create_client(Trigger, f'/{self.path_node}/stop')
         self.path_scan = self.create_client(Trigger, f'/{self.path_node}/scan')
         self.rescans = 0                # 지금 막힘에서 훑은 횟수
+        # MPPI 가 104 로 오래 막히면 RPP 로 잠깐 (위 docstring)
+        self.assist_time = p('rpp_assist_time', 1.0).value
+        self.assist_max = p('rpp_assist_max', 3).value
+        self.assist = None              # None / 'activating' / 'driving'
+        self.assist_t = 0.0
+        self.assists = 0                # 이번 주행에서 RPP 로 넘긴 횟수
         self.scan_until = 0.0           # 훑는 중이면 끝 시각
         self.create_subscription(Odometry, odom_topic, self.on_odom, 10)
         self.odom_pose = None           # 마지막 odom (x, y, yaw) base_footprint
@@ -252,6 +261,8 @@ class LaneDrive(Node):
 
     @property
     def follow(self):
+        if self.assist == 'driving':
+            return self.ctrl['rpp'][1]
         return self.ctrl[self.run_mode][1]
 
     @property
@@ -355,6 +366,7 @@ class LaneDrive(Node):
         self.block_since, self.last_abort = None, -1e9
         self.rescans = 0
         self.crumbs, self.backup = [], None
+        self.assist, self.assists = None, 0
         self.lane_state = ''
         self.run_mode = self.drive_mode             # 이번 주행 동안 고정
         self.mode = PREPARE
@@ -396,6 +408,7 @@ class LaneDrive(Node):
         self.step, self.step_t, self.step_fut = step, self.now(), fut
 
     def end(self, text, warn=False, stop_path=True):
+        self.assist = None                  # 노드는 go_idle 이 모두 비활성으로
         self.stop_backup()
         self.cancel_goal()
         if stop_path and self.path_stop.service_is_ready():
@@ -452,6 +465,8 @@ class LaneDrive(Node):
             return
 
         self.tick_backup(t)
+        if self.tick_assist(t):
+            return
         st = self.lane_state
         if st == 'DONE':
             if self.reset_on_finish:
@@ -656,7 +671,10 @@ class LaneDrive(Node):
         self.get_logger().warn(f'{why} ({self.aborts}번째, {blocked:.0f}초째 막힘)')
         stuck = code in self.rescan_codes
         limit = self.rescan_hold if stuck else self.hold_timeout
-        if blocked > limit:
+        if blocked > limit and stuck and self.assist is None and self.run_mode != 'rpp' \
+                and 'rpp' in self.ctrl and self.assists < self.assist_max:
+            self.start_assist(t, why)
+        elif blocked > limit:
             self.end(f'failed: {limit:.0f}초 넘게 막힘 ({why})', warn=True)
         elif stuck:
             what = []
@@ -681,6 +699,38 @@ class LaneDrive(Node):
         else:
             self.retry_at = self.now() + self.retry_delay
             self.status(f'stopped: {why}'[:120])
+
+    # ---------------- 끼임 복구: RPP 로 잠깐 ----------------
+    def start_assist(self, t, why):
+        """MPPI 가 오래 막힘: RPP 제어기도 켜고, 켜지면 rpp_assist_time 동안 RPP 로 경로를 따라감."""
+        self.cancel_goal()
+        self.assists += 1
+        self.assist, self.assist_t = 'activating', t
+        self.retry_at = t + 1e6             # 목표는 tick_assist 가 RPP 가 켜진 뒤에 보냄
+        self.lc.set_target('active', only=self.common + [self.ctrl[self.run_mode][0],
+                                                         self.ctrl['rpp'][0]])
+        self.get_logger().warn(f'{self.rescan_hold:.0f}초 넘게 막힘 -> RPP 로 {self.assist_time:.1f}초 '
+                               f'({self.assists}/{self.assist_max})')
+        self.status(f'stopped: {why} -> RPP 로 잠깐 ({self.assists}/{self.assist_max})'[:120])
+
+    def tick_assist(self, t):
+        """RPP 켜기 기다림 (True = 이번 tick 은 여기서 끝) / RPP 시간이 끝나면 MPPI 로 돌아옴."""
+        if self.assist == 'activating':
+            if self.lc.done() and self.ctrl['rpp'][1].server_is_ready():
+                self.assist, self.assist_t = 'driving', t
+                self.retry_at, self.last_send = 0.0, -1e9     # 바로 RPP 로 목표
+                self.get_logger().info('RPP 로 주행')
+            elif t - self.assist_t > self.lc_timeout:
+                self.end(f'failed: RPP 제어기 활성화 안 됨 ({self.lc.describe()})', warn=True)
+            return True
+        if self.assist == 'driving' and t - self.assist_t > self.assist_time:
+            self.cancel_goal()
+            self.assist = None
+            self.block_since, self.aborts, self.rescans = None, 0, 0    # MPPI 로 막힘 시간 처음부터
+            self.retry_at = t + 0.2
+            self.lc.set_target('active', only=self.common + [self.ctrl[self.run_mode][0]])
+            self.get_logger().info(f'RPP {self.assist_time:.1f}초 끝 -> {self.run_mode} 로 돌아옴')
+        return False
 
     # ---------------- 끼임 복구: 지나온 중심선을 따라 후진 ----------------
     def add_crumb(self, msg):
