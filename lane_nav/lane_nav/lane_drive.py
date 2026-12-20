@@ -27,10 +27,14 @@
       STOP              → 목표 취소(정지)하고 기다림. hold_timeout 넘게 이어지면 실패
       DONE              → 목표 취소, succeeded. reset_on_finish 면 lane_path_node 정지(IDLE)
                           + lane_grid_node 격자 초기화 (벽 / 본 칸 / 출발 벽 / 노란 선): 다음 출발은 처음부터
-    제어기가 목표를 거부/중단하면(충돌 예상, 진행 없음) retry_delay 뒤 다시. 중단이 clear_time 동안 없으면 정상으로 봄.
-    중단 코드가 rescan_codes(기본 104 = 제어기가 갈 궤적을 못 찾음, MPPI 차선 지도 코너)면 lane_path_node ~/scan 으로
-    카메라를 좌우 끝까지 훑게 하고 rescan_wait 뒤 다시 (격자가 옆 / 코너 출구를 다시 봐서 경로가 바뀜).
-    한 번 막힐 때 rescan_max 번까지. 훑는 동안 지나온 차로 중심선을 따라 backup_dist 만큼 후진:
+    제어기가 목표를 거부/중단하면(충돌 예상, 진행 없음) retry_delay 뒤 다시. 다시 보낸 뒤 clear_time 동안 중단이
+    없으면 막힘이 풀린 것으로 봄 (기다리는 시간은 세지 않음).
+    중단 코드가 rescan_codes(기본 104 = 제어기가 갈 궤적을 못 찾음, MPPI 차선 지도 빠듯한 구간)면 lane_path_node ~/scan
+    으로 카메라를 좌우 끝까지 훑게 함 (격자가 옆 / 코너 출구를 다시 봄). 훑는 동안에도 retry_delay 뒤 목표를 다시
+    보내 제어기가 계속 시도함 (MPPI 는 매번 궤적을 새로 뽑아서 계속 시도하면 결국 지나가는 경우가 많음, 실차 12-21).
+    훑기는 한 번 막힐 때 rescan_max 번까지, 훑는 중(rescan_wait)에는 다시 부르지 않음.
+    이 코드의 막힘은 rescan_hold_timeout(40 초), 그 밖은 hold_timeout(15 초) 넘으면 실패.
+    (기본 끔) 훑는 동안 지나온 차로 중심선을 따라 backup_dist 만큼 후진:
       주행 중 /lane/path 마다 crumb_ahead 앞 점(이미 차로 가운데로 들어간 점)을 모아 두고(crumbs),
       로봇 뒤쪽(base_footprint +x, 라이다 쪽)에 있는 점들을 lane_drive 가 직접 따라감 (차로 방향 + 중심선 쪽으로
       천천히 돌며 backup_speed, odom 으로 backup_dist 를 재서 멈춤) -> 직선이 아니라 차로를 따라 물러남.
@@ -127,7 +131,8 @@ class LaneDrive(Node):
         # 이 중단 코드면 카메라로 다시 보고 재시도 (위 docstring). 104 = controller patience exceeded
         self.rescan_codes = list(p('rescan_codes', [104]).value)
         self.rescan_max = p('rescan_max', 2).value
-        self.rescan_wait = p('rescan_wait', 4.5).value   # lane_path_node pan_rescan_time(4) + 여유
+        self.rescan_wait = p('rescan_wait', 4.5).value   # 훑는 시간: pan_rescan_time(4) + 여유
+        self.rescan_hold = p('rescan_hold_timeout', 40.0).value   # rescan_codes 막힘은 이만큼 넘어야 실패
         # 104 로 끼면 지나온 중심선을 따라 후진 (위 docstring)
         self.backup_dist = p('backup_dist', 0.0).value          # 12-21 기본 끔 (실차에서 선을 넘음)
         self.backup_speed = p('backup_speed', 0.17).value        # drive_guard 가 0.17 m/s 아래는 올림
@@ -178,6 +183,7 @@ class LaneDrive(Node):
         self.path_stop = self.create_client(Trigger, f'/{self.path_node}/stop')
         self.path_scan = self.create_client(Trigger, f'/{self.path_node}/scan')
         self.rescans = 0                # 지금 막힘에서 훑은 횟수
+        self.scan_until = 0.0           # 훑는 중이면 끝 시각
         self.create_subscription(Odometry, odom_topic, self.on_odom, 10)
         self.odom_pose = None           # 마지막 odom (x, y, yaw) base_footprint
         self.crumbs = []                # 지나온 차로 중심선 점 [(x, y, yaw_base)], odom
@@ -469,8 +475,11 @@ class LaneDrive(Node):
                 self.status(f'stopped: {why}'[:120])
             return
         self.hold_since = None
-        if self.block_since is not None and t - self.last_abort > self.clear_time:
-            self.block_since, self.aborts, self.rescans = None, 0, 0   # 한동안 중단 없이 → 막힘 풀림
+        # 다시 보낸 뒤 clear_time 동안 중단이 없으면 막힘 풀림 (기다리는 시간은 세지 않음: 예전엔 훑기 대기
+        # 4.5 초가 clear_time 3 초보다 길어 매번 풀려서, 훑기 횟수 / 실패 시간이 계속 처음부터였음)
+        resumed = max(self.last_abort, self.retry_at)
+        if self.block_since is not None and t - resumed > self.clear_time:
+            self.block_since, self.aborts, self.rescans = None, 0, 0
         if t < self.retry_at:
             return
         if t - self.last_send >= 1.0 / self.send_rate:
@@ -645,24 +654,30 @@ class LaneDrive(Node):
         self.block_since = self.block_since or t
         blocked = t - self.block_since
         self.get_logger().warn(f'{why} ({self.aborts}번째, {blocked:.0f}초째 막힘)')
-        if blocked > self.hold_timeout:
-            self.end(f'failed: {self.hold_timeout:.0f}초 넘게 막힘 ({why})', warn=True)
-        elif code in self.rescan_codes and self.rescans < self.rescan_max:
-            self.rescans += 1
+        stuck = code in self.rescan_codes
+        limit = self.rescan_hold if stuck else self.hold_timeout
+        if blocked > limit:
+            self.end(f'failed: {limit:.0f}초 넘게 막힘 ({why})', warn=True)
+        elif stuck:
             what = []
-            wait = self.retry_delay
-            n = self.start_backup()
-            if n:
-                what.append(f'중심선 따라 {n * 100:.0f} cm 후진')
-                wait = max(wait, self.backup_timeout)
-            if self.path_scan.service_is_ready():
-                self.path_scan.call_async(Trigger.Request())
-                what.append('카메라로 다시 보기')
-                wait = max(wait, self.rescan_wait)
-            self.retry_at = self.now() + wait
-            self.get_logger().info(f'끼임 복구 ({self.rescans}/{self.rescan_max}): '
-                                   f'{", ".join(what) or "재시도만"}, {wait:.1f}초 뒤 다시 출발')
-            self.status(f'stopped: {why} -> {" + ".join(what) or "재시도"}'[:120])
+            wait = self.retry_delay                 # 훑는 동안에도 제어기는 계속 시도
+            if t >= self.scan_until and self.rescans < self.rescan_max:
+                n = self.start_backup()             # 후진(기본 끔)은 바퀴를 직접 움직이므로 끝날 때까지 기다림
+                if n:
+                    what.append(f'중심선 따라 {n * 100:.0f} cm 후진')
+                    wait = max(wait, self.backup_timeout)
+                if self.path_scan.service_is_ready():
+                    self.path_scan.call_async(Trigger.Request())
+                    self.scan_until = t + self.rescan_wait
+                    what.append('카메라로 다시 보기')
+                if what:
+                    self.rescans += 1
+                    self.get_logger().info(f'끼임 복구 ({self.rescans}/{self.rescan_max}): '
+                                           f'{", ".join(what)}, {wait:.1f}초 뒤 다시 시도')
+            elif t < self.scan_until:
+                what.append('카메라로 다시 보는 중')
+            self.retry_at = t + wait
+            self.status(f'stopped: {why} -> {" + ".join(what) or "다시 시도"}'[:120])
         else:
             self.retry_at = self.now() + self.retry_delay
             self.status(f'stopped: {why}'[:120])

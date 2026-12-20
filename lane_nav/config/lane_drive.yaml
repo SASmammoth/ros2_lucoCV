@@ -25,11 +25,13 @@
     hold_timeout: 15.0
     retry_delay: 1.0
     clear_time: 3.0                   # 제어기 중단(장애물 등)이 이만큼 없으면 막힘 풀림. 막힘이 hold_timeout 넘으면 실패
-    # 이 중단 코드면 lane_path_node ~/scan 으로 카메라를 좌우 끝까지 훑고 rescan_wait 뒤 다시 (막힐 때마다 rescan_max 번)
-    # 104 = controller patience exceeded (MPPI 가 갈 궤적을 못 찾음, 차선 지도 모드 코너)
+    # 이 중단 코드면 lane_path_node ~/scan 으로 카메라를 좌우 끝까지 훑음 (막힐 때마다 rescan_max 번, 한 번 rescan_wait 초).
+    # 훑는 동안에도 retry_delay 뒤 목표를 다시 보내 제어기가 계속 시도 (12-21). 이 막힘은 rescan_hold_timeout 넘으면 실패
+    # 104 = controller patience exceeded (MPPI 가 갈 궤적을 못 찾음, 차선 지도 모드 빠듯한 구간)
     rescan_codes: [104]
     rescan_max: 2
     rescan_wait: 4.5
+    rescan_hold_timeout: 40.0
     # 위와 같이 끼면(104) 지나온 차로 중심선을 따라 backup_dist 만큼 후진 (lane_drive 가 직접 pure pursuit,
     # 직선이 아니라 차로 가운데 쪽으로 -> 선을 안 밟게). 중심선 점 = 주행 중 /lane/path 의 crumb_ahead 앞 점.
     # 명령은 launch 가 제어기와 같은 토픽(backup_cmd_topic)으로 -> collision_monitor 를 거침.
