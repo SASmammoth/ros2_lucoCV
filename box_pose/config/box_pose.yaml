@@ -19,6 +19,7 @@
     optical_frame: ""
     camera_offset: [0.0, 0.0, 0.0]  # optical_frame → 컬러 렌즈 [오른쪽, 아래, 앞] (m)
     top_cut: false                  # 헤드는 낮아서 30 cm 상자 위쪽이 안 보임
+    floor_correct: false            # 헤드는 lane_nav 장착 보정을 씀
     # --- 손목(arm) 카메라: 프레임 wrist_d435_* → URDF wrist_camera_link (팔 /joint_states 필요) ---
     # 토픽은 팀 설정 그대로 /camera/camera/... (bringup → lane_nav 가 띄움, victim_box 도 같은 컬러 사용)
     wrist_color_topic: "/camera/camera/color/image_raw"
@@ -27,6 +28,11 @@
     wrist_optical_frame: ""
     wrist_camera_offset: [0.0, 0.0, 0.0]
     wrist_top_cut: true             # 위에서 내려다보므로 box{i}_top_cut 적용
+    wrist_floor_correct: true       # 프레임마다 바닥 면으로 기울기·높이 보정 (팔 영점·처짐 오차)
+    floor_band: 0.08                # 바닥 후보: TF 기준 바닥 높이 ± 이 값 (m)
+    floor_max_tilt_deg: 10.0        # 이보다 큰 기울기 / 보정은 바닥이 아닌 것으로 봄
+    floor_max_shift: 0.08           # 높이 보정 한도 (m)
+    floor_min_points: 400           # 바닥 평면 점 최소 (4 픽셀 간격)
     floor_z: -0.0613                # luco URDF: base_link 는 바닥에서 61.3 mm 위
     depth_scale: 0.001
     max_range: 2.0

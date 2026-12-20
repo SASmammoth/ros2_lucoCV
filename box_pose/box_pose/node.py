@@ -14,7 +14,8 @@
 깊이 카메라 여러 대 (cameras 파라미터, 기본 head + wrist): 카메라마다 n_frames 장으로 따로 추정한 뒤
 상자 종류마다 하나만 남김 (ok → rms 작은 것). 앞 카메라(헤드)가 찾은 자세는 다음 카메라의 추가
 시작점으로 씀 (손목이 윗부분만 볼 때 앞 / 뒤 벽을 헷갈리지 않게). 영상이 안 들어오는 카메라는 건너뜀.
-헤드는 lane_nav 장착 보정을 쓰고, 손목은 top_cut(헤진 윗부분 버림)을 씀.
+헤드는 lane_nav 장착 보정을 쓰고, 손목은 top_cut(헤진 윗부분 버림)과 바닥 보정(floor.py: 프레임마다
+깊이의 바닥 면으로 카메라 기울기·높이를 바로잡음, 팔 오차 대응)을 씀.
   ~/state             라이프사이클 상태 (unconfigured / inactive / active, String, transient local)
 auto_period > 0 이면 그 주기로 스스로 추정 (디버그용).
 
@@ -51,6 +52,7 @@ from .box_fit import BoxSpec, corners, FitParams
 from .camera_calib import APPLIED_TOPIC, CameraCalib, no_correction, parse_applied
 from .cloud import draw_wireframe, EDGES
 from .detector import Detector
+from .floor import floor_correction, FloorParams
 from .estimator import (CloudParams, estimate_frame, merge_cameras, merge_frames,
                         seeds_from, select_boxes)
 from .interface import box_to_msg
@@ -85,13 +87,15 @@ class Camera:
     """깊이 카메라 하나의 설정과 수집 상태 (토픽, TF 프레임, 최근 영상, 모으는 프레임)."""
 
     def __init__(self, name, color_topic, depth_topic, info_topic, optical_frame='',
-                 camera_offset=(0.0, 0.0, 0.0), use_calib=False, top_cut=False):
+                 camera_offset=(0.0, 0.0, 0.0), use_calib=False, top_cut=False,
+                 floor_correct=False):
         self.name = name
         self.color_topic, self.depth_topic, self.info_topic = color_topic, depth_topic, info_topic
         self.optical_frame = optical_frame          # 비우면 영상 header.frame_id
         self.camera_offset = np.array(camera_offset, float)
         self.use_calib = use_calib                  # lane_nav 장착 보정 (헤드 카메라만)
         self.top_cut = top_cut                      # box{i}_top_cut 적용 (위에서 보는 손목 카메라)
+        self.floor_correct = floor_correct          # 바닥 면으로 기울기·높이 보정 (팔 끝 손목 카메라)
         self.k = None
         self.frames = []
         self.collecting = False
@@ -219,7 +223,12 @@ class BoxPoseNode(Node):
                 optical_frame=p(f'{pre}optical_frame', ''),
                 camera_offset=list(p(f'{pre}camera_offset', [0.0, 0.0, 0.0])),
                 use_calib=name == 'head',
-                top_cut=bool(p(f'{pre}top_cut', name != 'head')))
+                top_cut=bool(p(f'{pre}top_cut', name != 'head')),
+                floor_correct=bool(p(f'{pre}floor_correct', name != 'head')))
+        # 바닥 보정 (floor.py): 프레임마다 깊이에서 바닥 면을 찾아 카메라 기울기·높이를 바로잡음
+        self.floor_params = FloorParams(
+            band=p('floor_band', 0.08), max_tilt_deg=p('floor_max_tilt_deg', 10.0),
+            max_shift=p('floor_max_shift', 0.08), min_points=p('floor_min_points', 400))
 
         self.box_params = []
         for i, (name, is_open) in enumerate((('00_supply_box', False), ('01_victim_box', True))):
@@ -523,6 +532,7 @@ class BoxPoseNode(Node):
         found, errors, shown = [], [], []   # shown: 카메라별 마지막 (프레임, T, k, 검출)
         n_used, stamp = 0, None
         seeds = {}                          # 앞 카메라(헤드)의 ok 결과 → 다음 카메라의 추가 시작점
+        floor_log = {}                      # 카메라별 마지막 프레임의 바닥 보정 (FloorFix)
         for name, frames in collected.items():
             cam = self.cameras[name]
             if not frames or cam.k is None:
@@ -541,6 +551,12 @@ class BoxPoseNode(Node):
                     errors.append(f'{name}: depth 크기가 컬러와 다름: align_depth 확인')
                     continue
                 dets = self.detector(img, self.conf)
+                if cam.floor_correct:
+                    T, fix = floor_correction(
+                        depth, cam.k, T, self.fit_params.floor_z, [m for _, _, m in dets],
+                        self.floor_params, self.cloud_params.depth_scale,
+                        self.cloud_params.max_range)
+                    floor_log[name] = fix
                 results.append(estimate_frame(dets, depth, cam.k, T, self.specs,
                                               self.cloud_params, self.fit_params,
                                               self.get_logger().info, cam.top_cut, name,
@@ -561,6 +577,8 @@ class BoxPoseNode(Node):
             return self.fail('; '.join(errors) or '영상 또는 camera_info 가 안 들어옴')
         for e in errors:
             self.get_logger().warning(e)
+        for name, fix in floor_log.items():
+            self.get_logger().info(f'{name}: {fix.describe()}')
         boxes = merge_cameras(found)
         for box in boxes:
             if not box.ok:
@@ -571,6 +589,9 @@ class BoxPoseNode(Node):
             'stamp': stamp.sec + stamp.nanosec * 1e-9,
             'n_frames': n_used,
             'cameras': [cam.name for cam, *_ in shown],
+            'floor': {name: {'ok': fix.ok, 'tilt_deg': round(fix.tilt_deg, 2),
+                             'dz': round(fix.dz, 4), 'reason': fix.reason}
+                      for name, fix in floor_log.items()},
             'boxes': [b.to_dict(self.fit_params.floor_z, self.fit_params.sym90_tol)
                       for b in boxes],
         }
