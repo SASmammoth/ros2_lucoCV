@@ -6,7 +6,7 @@
 
 헤드 카메라는 bringup(lane_nav) 과 같게 /head/camera/... 로, 프레임은 head_d435_* 로 띄우고
 head_camera_link → head_d435_link 정적 TF 로 URDF 에 붙임 (luco_vision/camera_frames.py).
-손목(arm) 카메라는 /wrist/camera/... (깊이 켬), 프레임 wrist_d435_* → wrist_camera_link.
+손목(arm) 카메라는 팀 설정과 같은 /camera/camera/... (정렬 깊이), 프레임 wrist_d435_* → wrist_camera_link.
 손목 카메라 TF 는 팔 관절을 거치므로 팔 /joint_states 가 있어야 함 (팔 드라이버 / bringup).
 깊이는 depth_switch_node 가 box_pose_node(/lane_grid_node) 가 active 일 때만 켬 (depth_switch:=false 면 항상 켬).
 
@@ -72,7 +72,7 @@ def generate_launch_description():
     }
     wrist = IfCondition(LaunchConfiguration('wrist'))
     wrist_params = dict(camera_params, **{
-        'camera_name': camera_name('wrist'),    # 프레임 wrist_d435_* (토픽은 /wrist/camera/...)
+        'camera_name': camera_name('wrist'),    # 프레임 wrist_d435_* (토픽은 /camera/camera/...)
         'serial_no': ParameterValue(LaunchConfiguration('wrist_serial'), value_type=str),
         'rgb_camera.color_profile': '640x480x15',
         'depth_module.depth_profile': '640x480x15',
@@ -84,7 +84,7 @@ def generate_launch_description():
                  condition=camera),
             static_tf_node('head', condition=camera),     # head_camera_link → head_d435_link
             Node(package='realsense2_camera', executable='realsense2_camera_node',
-                 namespace='wrist', name='camera', output='screen', parameters=[wrist_params],
+                 namespace='camera', name='camera', output='screen', parameters=[wrist_params],
                  condition=wrist),
             static_tf_node('wrist', condition=wrist),     # wrist_camera_link → wrist_d435_link
             Node(package='luco_vision', executable='depth_switch_node', output='screen',

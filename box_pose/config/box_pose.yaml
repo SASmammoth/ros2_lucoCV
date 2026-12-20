@@ -19,9 +19,10 @@
     camera_offset: [0.0, 0.0, 0.0]  # optical_frame → 컬러 렌즈 [오른쪽, 아래, 앞] (m)
     top_cut: false                  # 헤드는 낮아서 30 cm 상자 위쪽이 안 보임
     # --- 손목(arm) 카메라: 프레임 wrist_d435_* → URDF wrist_camera_link (팔 /joint_states 필요) ---
-    wrist_color_topic: "/wrist/camera/color/image_raw"
-    wrist_depth_topic: "/wrist/camera/aligned_depth_to_color/image_raw"
-    wrist_info_topic: "/wrist/camera/color/camera_info"
+    # 토픽은 팀 설정 그대로 /camera/camera/... (bringup → lane_nav 가 띄움, victim_box 도 같은 컬러 사용)
+    wrist_color_topic: "/camera/camera/color/image_raw"
+    wrist_depth_topic: "/camera/camera/aligned_depth_to_color/image_raw"
+    wrist_info_topic: "/camera/camera/color/camera_info"
     wrist_optical_frame: ""
     wrist_camera_offset: [0.0, 0.0, 0.0]
     wrist_top_cut: true             # 위에서 내려다보므로 box{i}_top_cut 적용

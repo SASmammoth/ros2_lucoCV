@@ -3,7 +3,7 @@
 
 깊이를 쓰는 노드 (기본값):
   head  카메라 /head/camera   ← /box_pose_node (상자 위치 인식), /lane_grid_node (2D 주행)
-  wrist 카메라 /wrist/camera  ← /box_pose_node
+  wrist 카메라 /camera/camera ← /box_pose_node
 
 사용하는 노드 중 하나라도 active 면 그 카메라의 enable_depth 를 true, 모두 아니면 off_delay 초 뒤 false.
 realsense2_camera 의 enable_depth 는 실행 중에 바꿀 수 있는 파라미터 (스테레오 모듈만 다시 켜지고
@@ -16,7 +16,7 @@ period 마다 ~/get_state 로도 확인 (이 노드가 늦게 떠도, 이벤트�
 
 사용:
     ros2 run luco_vision depth_switch_node
-    ros2 run luco_vision depth_switch_node --ros-args -p wrist.camera_node:=/camera/camera
+    ros2 run luco_vision depth_switch_node --ros-args -p wrist.camera_node:=/wrist/camera
 
 이 노드가 없으면 깊이는 카메라를 띄운 설정(보통 켜짐) 그대로.
 """
@@ -32,7 +32,7 @@ from rclpy.node import Node
 
 DEFAULT_USERS = {
     'head': ('/head/camera', ['/box_pose_node', '/lane_grid_node']),
-    'wrist': ('/wrist/camera', ['/box_pose_node']),
+    'wrist': ('/camera/camera', ['/box_pose_node']),
 }
 
 

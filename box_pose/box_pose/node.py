@@ -8,7 +8,8 @@
                       (PointCloud2 xyz+rgb, base_frame, 구독자가 있을 때만)
   ~/debug/compressed  헤드 영상 + 검출 박스(마스크 윤곽, 이름, 점수) + 상자 와이어프레임.
                       active 이고 구독자가 있으면 debug_period 마다 최신 영상으로도 냄 (추정 중엔 쉼)
-  ~/wrist/debug/compressed  손목 카메라의 같은 영상 (헤드 말고 다른 카메라는 ~/<이름>/debug/...)
+  ~/wrist/debug/compressed  손목 카메라(/camera/camera/...)의 같은 영상
+                            (헤드 말고 다른 카메라는 ~/<이름>/debug/...)
 
 깊이 카메라 여러 대 (cameras 파라미터, 기본 head + wrist): 카메라마다 n_frames 장으로 따로 추정한 뒤
 같은 상자는 ok → 점 많은 쪽 하나만 남김. 영상이 안 들어오는 카메라는 건너뜀.
@@ -209,7 +210,7 @@ class BoxPoseNode(Node):
         self.camera_params = {}
         for name in self.camera_names:
             pre = '' if name == 'head' else f'{name}_'
-            ns = f'/{name}/camera'
+            ns = '/camera/camera' if name == 'wrist' else f'/{name}/camera'   # 손목: 팀 설정 토픽
             self.camera_params[name] = dict(
                 color_topic=p(f'{pre}color_topic', f'{ns}/color/image_raw'),
                 depth_topic=p(f'{pre}depth_topic', f'{ns}/aligned_depth_to_color/image_raw'),
@@ -464,6 +465,13 @@ class BoxPoseNode(Node):
         """
         now = time.monotonic()
         cams = [c for c in self.cameras.values() if now - c.last_rx < alive]
+        if cams:
+            for c in self.cameras.values():
+                if c not in cams:
+                    self.get_logger().warning(
+                        f'{c.name}: {alive:.0f}s 동안 영상 없음 → 건너뜀 '
+                        f'({c.color_topic} + {c.depth_topic}, 깊이가 켜졌는지 확인)',
+                        throttle_duration_sec=30.0)
         cams = cams or list(self.cameras.values())
         with self.lock:
             for cam in cams:
