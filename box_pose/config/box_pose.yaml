@@ -46,6 +46,8 @@
     box1_name: "01_victim_box"
     box1_size: [0.30, 0.30, 0.30]   # 30 cm 정육면체, 위가 뚫린 빈 상자
     box1_open: true
-    box1_wall_t: 0.005              # TODO(경민): 벽 두께 실측
-    box1_floor_t: 0.005             # TODO(경민): 바닥 두께 실측
+    box1_wall_t: 0.005              # 벽 두께 약 5 mm
+    box1_floor_t: 0.005             # 바닥 두께 약 5 mm
     box1_top_cut: 0.05              # 윗부분이 헤져서 위 5 cm 의 점은 버림. arm 카메라일 때만
+    box1_divider_h: 0.15            # 안에 가운데 열십자 칸막이 (벽에서 벽까지, 높이 15 cm)
+    box1_divider_t: 0.005           # 칸막이 두께 5 mm

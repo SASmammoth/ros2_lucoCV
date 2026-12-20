@@ -188,17 +188,19 @@ class BoxPoseNode(Node):
                 p(f'box{i}_name', name),
                 list(p(f'box{i}_size', [0.0, 0.0, 0.0])),         # TODO(경민): L, W, H (m)
                 p(f'box{i}_open', is_open), p(f'box{i}_wall_t', 0.005),
-                p(f'box{i}_floor_t', 0.005), p(f'box{i}_top_cut', 0.0)))
+                p(f'box{i}_floor_t', 0.005), p(f'box{i}_top_cut', 0.0),
+                p(f'box{i}_divider_h', 0.0), p(f'box{i}_divider_t', 0.005)))
 
     # ---------------- 라이프사이클 ----------------
     def on_configure(self, state: State) -> TransitionCallbackReturn:
         """unconfigured → inactive: 파라미터 읽기, 상자 치수, 모델 로드, 발행자."""
         self.read_params()
         self.specs = {}
-        for i, (name, size, is_open, wall, floor, top_cut) in enumerate(self.box_params):
+        for i, (name, size, is_open, wall, floor, top_cut, div_h, div_t) in enumerate(
+                self.box_params):
             if len(size) == 3 and min(size) > 0:
                 self.specs[i] = BoxSpec(name, *map(float, size), is_open, wall, floor,
-                                        float(top_cut))
+                                        float(top_cut), float(div_h), float(div_t))
             else:
                 self.get_logger().warning(f'{name}: box{i}_size 가 없어 이 상자는 추정하지 않음')
         if not self.specs:

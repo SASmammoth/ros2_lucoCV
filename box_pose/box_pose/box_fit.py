@@ -21,6 +21,8 @@ class BoxSpec:
     wall_t: float = 0.005
     floor_t: float = 0.005
     top_cut: float = 0.0        # 윗면에서 이만큼 아래까지의 점은 버림 (헤진 윗부분, m). arm 카메라만
+    divider_h: float = 0.0      # 열린 상자 안 가운데 열십자 칸막이 높이 (안쪽 바닥부터, m). 0 = 없음
+    divider_t: float = 0.005    # 칸막이 두께
 
 
 @dataclass
@@ -90,8 +92,24 @@ def sdf_box(q, h):
     return sdf, n
 
 
+def sdf_divider(q, spec):
+    """
+    열십자 칸막이(x 방향 판 ∪ y 방향 판)의 SDF 와 기울기. 칸막이가 없으면 None.
+
+    판은 안쪽 벽에서 벽까지 이어지고, 안쪽 바닥에서 divider_h 높이까지.
+    """
+    if not (spec.open and spec.divider_h > 0):
+        return None
+    t, h = spec.divider_t / 2, spec.divider_h / 2
+    center = np.array([0.0, 0.0, -spec.H / 2 + spec.floor_t + h])
+    sdf_x, n_x = sdf_box(q - center, np.array([spec.L / 2 - spec.wall_t, t, h]))
+    sdf_y, n_y = sdf_box(q - center, np.array([t, spec.W / 2 - spec.wall_t, h]))
+    x_wins = sdf_x < sdf_y
+    return np.where(x_wins, sdf_x, sdf_y), np.where(x_wins[:, None], n_x, n_y)
+
+
 def sdf_model(q, spec):
-    """식 (4), (4o): 닫힌 상자 또는 열린 상자(바깥 − 안쪽)의 SDF 와 기울기."""
+    """식 (4), (4o): 닫힌 상자 또는 열린 상자(바깥 − 안쪽, 칸막이 있으면 ∪ 칸막이)의 SDF 와 기울기."""
     half = np.array([spec.L, spec.W, spec.H]) / 2
     sdf, n = sdf_box(q, half)
     if not spec.open:
@@ -102,8 +120,13 @@ def sdf_model(q, spec):
     z_center = -spec.H / 2 + spec.floor_t + big
     sdf_in, n_in = sdf_box(q - np.array([0.0, 0.0, z_center]), h_in)
     inner_wins = -sdf_in > sdf
-    return (np.where(inner_wins, -sdf_in, sdf),
-            np.where(inner_wins[:, None], -n_in, n))
+    sdf = np.where(inner_wins, -sdf_in, sdf)
+    n = np.where(inner_wins[:, None], -n_in, n)
+    div = sdf_divider(q, spec)
+    if div is None:
+        return sdf, n
+    div_wins = div[0] < sdf                     # 합집합: 더 가까운 쪽
+    return np.where(div_wins, div[0], sdf), np.where(div_wins[:, None], div[1], n)
 
 
 def residuals(points, beta, spec, floor_z):
@@ -196,10 +219,13 @@ def initial_guesses(points, camera_xy, spec, params):
 
 
 def inner_content(points, beta, spec, params):
-    """열린 상자 안 내용물로 보이는 점 (벽·바닥·윗면에서 떨어진 안쪽)."""
+    """열린 상자 안 내용물로 보이는 점 (벽·바닥·윗면·칸막이에서 떨어진 안쪽)."""
     q = to_local(points, beta, spec, params.floor_z)
     m = params.drop_margin
-    return ((np.abs(q[:, 0]) < spec.L / 2 - spec.wall_t - m)
+    div = sdf_divider(q, spec)
+    off_divider = True if div is None else div[0] > m
+    return (off_divider
+            & (np.abs(q[:, 0]) < spec.L / 2 - spec.wall_t - m)
             & (np.abs(q[:, 1]) < spec.W / 2 - spec.wall_t - m)
             & (q[:, 2] > -spec.H / 2 + spec.floor_t + m)
             & (q[:, 2] < spec.H / 2 - m))
