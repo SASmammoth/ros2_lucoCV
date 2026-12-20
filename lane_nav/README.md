@@ -183,7 +183,11 @@ ros2 topic echo /camera_calib/status
   중 로봇 뒤쪽 점을 `lane_drive` 가 직접 따라감 (0.17 m/s, 차로 방향 + 중심선 쪽으로 최대 0.25 rad/s 만 돎 — 크게 돌면
   외형 모서리가 선을 쓸고 지나감). 제어기에 맡기지 않는 이유: 104 는 지금 자세에서 모든 궤적이 선에 닿는다고 본 것이라
   후진 경로도 거부함. 명령은 제어기와 같은 토픽이라 collision_monitor 를 거침. 라이다를 안 쓰면 뒤쪽 장애물은 못 봄 —
-  지나온 길이라 비어 있다고 봄. `backup_dist: 0` 이면 안 함.
+  지나온 길이라 비어 있다고 봄. **기본은 끔** (`backup_dist: 0.0`, 12-21 실차에서 선을 넘음). 켜려면 0.10.
+- 격자 / 경로 좌표: `lane_nav.launch.py` / `lane_stack.launch.py` 의 `odom_frame:=lio_world` 면 FAST-LIO(라이다 + IMU)
+  위치 · 회전으로 격자를 쌓음 (회전할 때 휠 yaw 오차로 차선이 두꺼워지는 문제). FAST-LIO 가 `lio_world -> odom` TF 를
+  내야 함 (`ros2 run tf2_ros tf2_echo lio_world odom`). 비우면 `lane_nav.yaml` 값(`odom`). 모니터 차선 겹침도
+  `luco_monitor --ros-args -p odom_frame:=lio_world`. 끼임 후진(`backup_dist`)은 `odom` 좌표 기준이라 이때는 쓰지 말 것.
 
 ```bash
 ros2 launch luco_bringup luco.launch.py with_cameras:=false use_mock_arm:=true pan_fixed:=false

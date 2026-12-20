@@ -34,7 +34,7 @@
     # 직선이 아니라 차로 가운데 쪽으로 -> 선을 안 밟게). 중심선 점 = 주행 중 /lane/path 의 crumb_ahead 앞 점.
     # 명령은 launch 가 제어기와 같은 토픽(backup_cmd_topic)으로 -> collision_monitor 를 거침.
     # 모은 점이 모자라면(출발 직후) 후진 없이 훑기만. 0 이면 안 함
-    backup_dist: 0.10
+    backup_dist: 0.0                  # 12-21 끔 (실차에서 선을 넘음). 켜려면 0.10
     backup_speed: 0.17                # drive_guard 가 0.17 m/s 아래는 올림
     backup_max_w: 0.25                # 크게 돌면 외형 모서리가 선 쪽으로 쓸림 (0.6 에서 9 cm 넘어감)
     backup_k_yaw: 1.0                 # 차로 방향 차이 (rad) -> 각속도

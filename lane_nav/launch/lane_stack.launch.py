@@ -12,6 +12,7 @@ pan (카메라 팬)
          bringup pan_fixed:=false 필요. 팔이 U2D2 를 쥐고 있으면 arm_release_service / arm_acquire_service 로
          풀고 다시 잡는다 (팀 팔 드라이버에 기능이 생기면). 팔 mock 이면 서비스 없이 됨
 controller : 처음 주행 모드 rpp (기본) / mppi / mppi_lane / mppi_1218. 실행 중엔 luco_monitor 2D DRIVE 로
+odom_frame : 격자 / 경로 좌표. lio_world = FAST-LIO 위치 · 회전 (라이다 + IMU), 비우면 yaml (odom = 휠)
 use_lidar : 기본 false (헤드 깊이만). true 면 라이다 점군(/fastlio2/body_cloud_nav)도 (bringup with_nav:=true 필요)
 
 두 include 는 각각 독립 범위(GroupAction scoped)로: launch 인자는 같은 범위에서 공유돼서, lane_nav.launch.py 의
@@ -38,6 +39,8 @@ def generate_launch_description():
         DeclareLaunchArgument('with_mppi', default_value='true',
                               description='false: MPPI 제어기를 띄우지 않음 (RPP 만)'),
         DeclareLaunchArgument('use_lidar', default_value='false'),
+        DeclareLaunchArgument('odom_frame', default_value='',
+                              description='lio_world: 격자 / 경로를 FAST-LIO 좌표로 (비우면 yaml = odom)'),
         DeclareLaunchArgument('arm_release_service', default_value=''),
         DeclareLaunchArgument('arm_acquire_service', default_value=''),
         DeclareLaunchArgument('wrist', default_value='true', description='손목 카메라도 (팀원 설정)'),
@@ -51,6 +54,7 @@ def generate_launch_description():
                               'autostart': 'false',
                               'calib_tf': LaunchConfiguration('calib_tf'),
                               'cameras': LaunchConfiguration('cameras'),
+                              'odom_frame': LaunchConfiguration('odom_frame'),
                               'params': os.path.join(config_dir, 'lane_nav.yaml')}.items())]),
         GroupAction(scoped=True, actions=[IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(launch_dir, 'drive.launch.py')),

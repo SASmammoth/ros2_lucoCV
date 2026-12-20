@@ -129,7 +129,7 @@ class LaneDrive(Node):
         self.rescan_max = p('rescan_max', 2).value
         self.rescan_wait = p('rescan_wait', 4.5).value   # lane_path_node pan_rescan_time(4) + 여유
         # 104 로 끼면 지나온 중심선을 따라 후진 (위 docstring)
-        self.backup_dist = p('backup_dist', 0.10).value
+        self.backup_dist = p('backup_dist', 0.0).value          # 12-21 기본 끔 (실차에서 선을 넘음)
         self.backup_speed = p('backup_speed', 0.17).value        # drive_guard 가 0.17 m/s 아래는 올림
         self.backup_max_w = p('backup_max_w', 0.25).value        # 후진 중 최대 각속도 (rad/s)
         self.backup_k_yaw = p('backup_k_yaw', 1.0).value         # 차로 방향 차이 -> 각속도
