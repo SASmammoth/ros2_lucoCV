@@ -22,7 +22,7 @@ class RotParams:
     imgsz: int = 640
     conf_min: float = 0.25     # 탐지 최소 신뢰도
     crop_margin: float = 0.15  # 박스를 이만큼 키워서 크롭
-    shrink: float = 0.85       # 마스크 타원 반지름을 이 비율로 줄임 (캔 옆면 그늘 제거)
+    shrink: float = 0.65       # 마스크 타원 반지름을 이 비율로 줄임 (캔 옆면 그늘 제거)
     dark_ratio: float = 0.5    # 마스크 안 중앙값의 이 비율보다 어두우면 '어두운 픽셀'
     open_frac: float = 0.02    # 열림 커널 = 지름 × 이 값 (얇은 선 제거)
     area_min: float = 0.001    # 점 넓이 범위 (지름² 대비)
@@ -83,7 +83,8 @@ def find_dot(img, poly, box=None, conf=1.0, p=RotParams()):
     D = max(bw, bh)
     (cx, cy), (ax1, ax2), ang_e = cv2.fitEllipse(poly_i)
     mask_in = np.zeros(g.shape, np.uint8)
-    cv2.ellipse(mask_in, ((cx, cy), (ax1 * p.shrink, ax2 * p.shrink), ang_e), 255, -1)
+    ell_in = ((cx, cy), (ax1 * p.shrink, ax2 * p.shrink), ang_e)
+    cv2.ellipse(mask_in, ell_in, 255, -1)
     if not np.any(mask_in):
         res.msg = "empty mask"
         return res
@@ -110,8 +111,11 @@ def find_dot(img, poly, box=None, conf=1.0, p=RotParams()):
     M = cv2.moments(poly_i)
     center = np.array([M["m10"] / M["m00"], M["m01"] / M["m00"]]) + [x1, y1]
     res.center = center
+    # 점을 찾는 영역 (줄인 타원, 원본 좌표) - 화면에 반지름 표시용
+    ell_in_full = ((cx + x1, cy + y1), ell_in[1], ang_e)
     res.debug = dict(crop=crop, offset=(x1, y1), mask_in=mask_in, dark=dark,
-                     dark_o=dark_o, comps=comps, D=D, med=med)
+                     dark_o=dark_o, comps=comps, D=D, med=med,
+                     ell_in=ell_in_full, shrink=p.shrink)
     if best is None:
         res.msg = f"no dot ({len(comps)} blobs)"
         return res
@@ -242,11 +246,24 @@ def put_lines(img, lines, org=(10, 30), scale=0.7, color=(255, 255, 255)):
 
 
 def draw_frame_overlay(img, res):
-    """원본 위: 폴리곤, 중심, 점, 중심→점 선"""
+    """원본 위: 폴리곤, 점 찾는 영역(줄인 타원 + 반지름), 중심, 점, 중심→점 선"""
     vis = img.copy()
     color = GREEN if res.ok else RED
     if res.poly is not None:
         cv2.polylines(vis, [res.poly.astype(np.int32)], True, color, 3)
+    ell = res.debug.get("ell_in")
+    if ell is not None:
+        (ex, ey), (ea1, ea2), ang = ell
+        cv2.ellipse(vis, ((float(ex), float(ey)), (float(ea1), float(ea2)), float(ang)),
+                    CYAN, 2, cv2.LINE_AA)
+        # 반지름 선 (타원 장축 방향) + 글씨: 비율 / 반지름 px
+        r = max(ea1, ea2) / 2
+        th = np.radians(ang + (0 if ea1 >= ea2 else 90))
+        c0 = (int(ex), int(ey))
+        c1 = (int(ex + r * np.cos(th)), int(ey + r * np.sin(th)))
+        cv2.line(vis, c0, c1, CYAN, 2, cv2.LINE_AA)
+        put_lines(vis, [f"r x{res.debug.get('shrink', 0):.2f} = {r:.0f}px"],
+                  org=(int(ex - r), int(ey - min(ea1, ea2) / 2 - 12)), scale=0.8, color=CYAN)
     if res.center is not None:
         c = tuple(int(v) for v in res.center)
         cv2.drawMarker(vis, c, CYAN, cv2.MARKER_CROSS, 30, 3)

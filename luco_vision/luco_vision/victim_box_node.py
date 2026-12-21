@@ -128,6 +128,7 @@ class VisionNode(Node):
         self.debug_scale = p('debug_scale', 0.6).value
         self.debug_quality = p('debug_quality', 75).value
         self.debug_layout = p('debug_layout', 'full').value   # full = all_live 화면, overlay = 왼쪽만
+        self.debug_text_scale = p('debug_text_scale', 1.6).value   # 글자 크기 배율 (모니터에서 읽기 쉽게)
         self.show = p('show', False).value                    # true: 이 PC 에 cv2 창도 띄움
         autostart = p('autostart', 'active').value
 
@@ -291,8 +292,11 @@ class VisionNode(Node):
             try:
                 with self.lock:
                     res = self.J(img, t)
+                    was_running = self.job is not None and self.finish_req is None
                     self.after_frame()
-                    self.publish_debug(img, res)
+                    # 방금 다 확정됐으면 debug_fps 와 상관없이 그 화면을 꼭 보냄 (모니터가 마지막 화면 유지)
+                    done_now = was_running and self.finish_req is not None
+                    self.publish_debug(img, res, force=done_now)
             except Exception as e:      # 한 프레임 실패로 노드가 죽지 않게
                 self.get_logger().error(f'처리 실패: {e!r}', throttle_duration_sec=5.0)
             if self.t_prev is not None:
@@ -392,10 +396,12 @@ class VisionNode(Node):
         return ' | '.join(f'{NAME[m]} {job["done"].get(m, "-")}' for m in job['missions'])
 
     # ---------------- 화면 ----------------
-    def publish_debug(self, img, res):
+    def publish_debug(self, img, res, force=False):
         want_pub = self.debug_pub.get_subscription_count() > 0
         now = time.time()
-        if not (want_pub or self.show) or now - self.t_debug < 1.0 / max(self.debug_fps, 0.1):
+        if not (want_pub or self.show):
+            return
+        if not force and now - self.t_debug < 1.0 / max(self.debug_fps, 0.1):
             return
         self.t_debug = now
         job = self.job
@@ -408,14 +414,16 @@ class VisionNode(Node):
             vis = self.al.draw_all(img, res)
             s = self.al.VIEW_H / vis.shape[0]
             vis = cv2.resize(vis, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
-            y = 30
+            k = self.debug_text_scale
+            y = int(30 * k)
             for _, line, col in self.J.summary(res, live=True):
-                self.al.put_lines(vis, [line], org=(10, y), scale=0.6, color=col)
-                y += 28
+                self.al.put_lines(vis, [line], org=(10, y), scale=0.6 * k, color=col)
+                y += int(28 * k)
             self.al.put_lines(vis, [f'{self.fps:.1f} fps  {extra}'],
-                              org=(10, self.al.VIEW_H - 20), scale=0.55)
+                              org=(10, self.al.VIEW_H - 20), scale=0.55 * k)
         else:
-            vis = self.al.compose(img, res, self.J, live=True, fps=self.fps, extra=extra)
+            vis = self.al.compose(img, res, self.J, live=True, fps=self.fps, extra=extra,
+                                  text_scale=self.debug_text_scale)
         if self.show:
             cv2.imshow('victim_box_node', vis)
             cv2.waitKey(1)

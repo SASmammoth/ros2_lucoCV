@@ -221,36 +221,40 @@ def draw_all(img, res):
     return vis
 
 
-def tile(img, title, lines=()):
-    """정사각형 칸 + 제목 + 글씨"""
+def tile(img, title, lines=(), ts=1.0):
+    """정사각형 칸 + 제목 + 글씨 (ts: 글자 크기 배율)"""
     t = np.zeros((TILE, TILE, 3), np.uint8)
     if img is not None:
         s = TILE / max(img.shape[:2])
         v = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
         t[:v.shape[0], :v.shape[1]] = v[:TILE, :TILE]
     cv2.rectangle(t, (0, 0), (TILE - 1, TILE - 1), (80, 80, 80), 1)
-    put_lines(t, [title], org=(6, 20), scale=0.55, color=YELLOW)
+    put_lines(t, [title], org=(6, int(20 * ts)), scale=0.55 * ts, color=YELLOW)
     if lines:
-        y0 = TILE - 12 - 18 * (len(lines) - 1)
-        t[y0 - 20:] = (t[y0 - 20:] * 0.3).astype(np.uint8)     # 글씨 뒤 어둡게
-        put_lines(t, list(lines), org=(6, y0), scale=0.45)
+        dy = int(32 * 0.45 * ts / 0.7)                          # put_lines 줄 간격
+        y0 = TILE - 12 - dy * (len(lines) - 1)
+        t[y0 - int(20 * ts):] = (t[y0 - int(20 * ts):] * 0.3).astype(np.uint8)   # 글씨 뒤 어둡게
+        put_lines(t, list(lines), org=(6, y0), scale=0.45 * ts)
     return t
 
 
-def compose(img, res, J, live, fps=None, extra=""):
+def compose(img, res, J, live, fps=None, extra="", text_scale=1.0):
+    """text_scale: 글자 크기 배율 (victim_box_node 가 모니터용으로 키움)"""
+    k = text_scale
     left = draw_all(img, res)
     s = VIEW_H / left.shape[0]
     left = cv2.resize(left, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
 
-    y = 30
+    y = int(30 * k)
     for _, line, col in J.summary(res, live):
-        put_lines(left, [line], org=(10, y), scale=0.6, color=col)
-        y += 28
+        put_lines(left, [line], org=(10, y), scale=0.6 * k, color=col)
+        y += int(28 * k)
     ms = res.get("_ms", {})
     timing = "  ".join(f"{k} {v:.0f}" for k, v in ms.items())
     onoff = " ".join(f"{i + 1}:{k}{'' if J.on[k] else '(off)'}" for i, k in enumerate(TASKS))
     bottom = [onoff, f"ms  {timing}"] + [b for b in (f"{fps:.1f} fps" if fps else "", extra) if b]
-    put_lines(left, bottom, org=(10, VIEW_H - 20 - 26 * (len(bottom) - 1)), scale=0.55)
+    dy = int(32 * 0.55 * k / 0.7)
+    put_lines(left, bottom, org=(10, VIEW_H - 20 - dy * (len(bottom) - 1)), scale=0.55 * k)
 
     # 오른쪽 2×2: 원형 표적 보정 / 회전 그래프 / QR 입력 / 하즈맷 크롭
     if "ring" in res:
@@ -258,29 +262,30 @@ def compose(img, res, J, live, fps=None, extra=""):
         lines = ring_lib.level_lines(r, rel=J.rel)[:4]
         if live and J.ring_v.hist:
             lines = J.ring_v.lines()[:4]
-        t1 = tile(ring_lib.draw_rect_overlay(r, size=TILE), f"RING {r.status.value}", lines)
+        t1 = tile(ring_lib.draw_rect_overlay(r, size=TILE), f"RING {r.status.value}", lines, k)
     else:
-        t1 = tile(None, "RING (off)")
+        t1 = tile(None, "RING (off)", ts=k)
     if "rot" in res:
         if live and J.rot_t.t_start is not None:
-            t2 = tile(rot_lib.draw_plot(J.rot_t, w=TILE, h=TILE), f"ROT {J.rot_t.status} {J.rot_t.result or ''}")
+            t2 = tile(rot_lib.draw_plot(J.rot_t, w=TILE, h=TILE), f"ROT {J.rot_t.status} {J.rot_t.result or ''}",
+                      ts=k)
         else:
-            t2 = tile(rot_lib.draw_debug(res["rot"], size=TILE), "ROT (single frame)")
+            t2 = tile(rot_lib.draw_debug(res["rot"], size=TILE), "ROT (single frame)", ts=k)
     else:
-        t2 = tile(None, "ROT (off)")
+        t2 = tile(None, "ROT (off)", ts=k)
     if "qr" in res:
         q = res["qr"]
         lines = J.qr_v.lines()[:3] if live else []
-        t3 = tile(q.debug.get("clean"), f"QR [{J.qr_mode}] {q.text or ''}", lines)
+        t3 = tile(q.debug.get("clean"), f"QR [{J.qr_mode}] {q.text or ''}", lines, k)
     else:
-        t3 = tile(None, "QR (off)")
+        t3 = tile(None, "QR (off)", ts=k)
     if "hazmat" in res:
         h = res["hazmat"]
         strip = hazmat_lib.crops_strip(img, h, size=TILE // 2, n=2) if h.dets else None
         lines = J.haz_v.lines(top=3)[1:] if live else []
-        t4 = tile(strip, f"HAZMAT {len(h.dets)} box", lines)
+        t4 = tile(strip, f"HAZMAT {len(h.dets)} box", lines, k)
     else:
-        t4 = tile(None, "HAZMAT (off)")
+        t4 = tile(None, "HAZMAT (off)", ts=k)
     right = np.vstack([np.hstack([t1, t2]), np.hstack([t3, t4])])
     return np.hstack([left, right])
 

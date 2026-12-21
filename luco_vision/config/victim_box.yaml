@@ -37,3 +37,4 @@ victim_box_node:
     debug_scale: 0.6             # all_live 화면 (약 2000x720) 에 곱함
     debug_quality: 75
     debug_layout: full           # full = all_live 화면, overlay = 원본 + 결과 글만
+    debug_text_scale: 1.6        # 화면 글자 크기 배율 (모니터에서 읽기 쉽게, 1.0 = all_live 그대로)
