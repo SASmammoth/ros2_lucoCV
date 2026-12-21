@@ -28,7 +28,7 @@
     wrist_info_topic: "/camera/camera/color/camera_info"
     wrist_optical_frame: ""
     wrist_camera_offset: [0.0, 0.0, 0.0]
-    wrist_top_cut: true             # 위에서 내려다보므로 box{i}_top_cut 적용
+    wrist_top_cut: false            # true 면 box{i}_top_cut 적용 (헤진 윗부분 버림). 지금은 끔
     wrist_floor_correct: true       # 프레임마다 바닥 면으로 기울기·높이 보정 (팔 영점·처짐 오차)
     floor_band: 0.08                # 바닥 후보: TF 기준 바닥 높이 ± 이 값 (m)
     floor_max_tilt_deg: 10.0        # 이보다 큰 기울기 / 보정은 바닥이 아닌 것으로 봄
@@ -68,6 +68,19 @@
     box1_open: true
     box1_wall_t: 0.005              # 벽 두께 약 5 mm
     box1_floor_t: 0.005             # 바닥 두께 약 5 mm
-    box1_top_cut: 0.05              # 윗부분이 헤져서 위 5 cm 의 점은 버림 (top_cut 인 카메라만)
-    box1_divider_h: 0.15            # 안에 가운데 열십자 칸막이 (벽에서 벽까지, 높이 15 cm)
-    box1_divider_t: 0.005           # 칸막이 두께 5 mm
+    box1_top_cut: 0.03              # 위 3 cm 의 점은 버림 (top_cut 켠 카메라만, 지금은 아무도 안 켬)
+    box1_divider_h: 0.0             # 열십자 칸막이 끔 (켜려면 0.15: 벽에서 벽까지, 높이 15 cm)
+    box1_divider_t: 0.005           # 칸막이 두께 5 mm (divider_h > 0 일 때만 씀)
+    # --- 위에서 내려다보는 victim box (~/estimate_top, top_view.py) ---
+    # YOLO 없이 top_camera 깊이 화면 전체를 씀 (상자 위 약 25~45 cm 면 화면이 거의 상자).
+    # 결과는 base 좌표 + 그리퍼 기준(TCP → 상자 윗면 가운데, top_gripper_frame 축) dx, dy, dz, yaw
+    top_camera: "wrist"
+    top_box: 1                      # box{i} 번호 (치수·벽 두께는 그 상자 값)
+    top_divider_h: 0.15             # 열십자 칸막이 높이 (위에서 볼 때만 켬)
+    top_divider_t: 0.005
+    top_top_cut: 0.0                # 헤진 윗부분 버림 (m). 0 = 안 버림
+    top_stride: 2                   # 화면 픽셀 간격
+    top_max_range: 1.2              # 이보다 먼 점은 버림 (m)
+    top_floor_min_ratio: 0.3        # 바닥 보정: 바닥 후보 중 평면 점 비율 최소 (안쪽 바닥은 칸막이로 나뉨)
+    top_gripper_frame: "gripper_base_link"
+    top_tcp_offset: [-0.1047, 0.0189, 0.031]   # gripper_base_link → 손가락 사이 (joy_teleop.yaml)

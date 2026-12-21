@@ -23,6 +23,11 @@ auto_period > 0 이면 그 주기로 스스로 추정 (디버그용).
 ~/get_pose (luco_interfaces/GetBoxPose) 는 태스크 플래너·팔 쪽에서 쓰는 조회 서비스.
 가장 최근 추정 결과(refresh=true 면 지금 새로 추정한 결과)를 x, y, th 등 필드로 돌려줌.
 
+~/estimate_top (std_srvs/Trigger): 손목 카메라로 victim box 를 위에서 내려다볼 때 (top_view.py).
+YOLO 없이 깊이 화면 전체로 열린 상자 + 열십자 칸막이를 맞추고, 결과를 base 좌표와 함께
+그리퍼 기준(TCP → 상자 윗면 가운데, gripper_base_link 축)으로 응답 message 와 ~/top 에 JSON 으로 냄.
+팔 관절 TF 는 오차가 있지만 그리퍼 ← 카메라는 고정이라 그리퍼 기준 값으로 팔을 옮기는 게 더 정확함.
+
 라이프사이클 노드: active 일 때만 카메라를 구독하고 추정함 (BoxPoseNode 독스트링).
 autostart=true(기본)면 뜨자마자 active, false 면 unconfigured 로 대기 (bringup 이 이렇게 띄움).
 """
@@ -54,9 +59,10 @@ from .camera_calib import APPLIED_TOPIC, CameraCalib, no_correction, parse_appli
 from .cloud import draw_wireframe, EDGES
 from .detector import Detector
 from .floor import floor_correction, FloorParams
-from .estimator import (CloudParams, estimate_frame, merge_cameras, merge_frames,
+from .estimator import (Box, CloudParams, estimate_frame, merge_cameras, merge_frames,
                         seeds_from, select_boxes)
 from .interface import box_to_msg
+from .top_view import estimate_top, gripper_offset, top_spec, TopParams
 
 
 def color_to_bgr(msg):
@@ -160,6 +166,9 @@ class BoxPoseNode(Node):
                             callback_group=self.work_group)
         self.create_service(GetBoxPose, '~/get_pose', self.on_get_pose,
                             callback_group=query_group)
+        self.create_service(Trigger, '~/estimate_top', self.on_estimate_top,
+                            callback_group=self.work_group)
+        self.last_top = None                # 최근 ~/estimate_top 결과 (dict)
 
         if autostart:
             if self.trigger_configure() == TransitionCallbackReturn.SUCCESS:
@@ -240,6 +249,18 @@ class BoxPoseNode(Node):
                 p(f'box{i}_floor_t', 0.005), p(f'box{i}_top_cut', 0.0),
                 p(f'box{i}_divider_h', 0.0), p(f'box{i}_divider_t', 0.005)))
 
+        # 위에서 내려다보는 victim box (~/estimate_top, top_view.py)
+        self.top_camera = p('top_camera', 'wrist')
+        self.top_box = int(p('top_box', 1))                     # box{i} 번호 (1 = victim box)
+        self.top_gripper_frame = p('top_gripper_frame', 'gripper_base_link')
+        # gripper_base_link → 손가락 사이 지점 (luco_arm_teleop joy_teleop.yaml tcp_offset)
+        self.top_tcp_offset = [float(v) for v in p('top_tcp_offset', [-0.1047, 0.0189, 0.031])]
+        self.top_params = TopParams(
+            divider_h=p('top_divider_h', 0.15), divider_t=p('top_divider_t', 0.005),
+            top_cut=p('top_top_cut', 0.0), stride=max(1, int(p('top_stride', 2))),
+            max_range=p('top_max_range', 1.2))
+        self.top_params.floor.min_ratio = p('top_floor_min_ratio', 0.3)
+
     # ---------------- 라이프사이클 ----------------
     def on_configure(self, state: State) -> TransitionCallbackReturn:
         """unconfigured → inactive: 파라미터 읽기, 상자 치수, 모델 로드, 발행자."""
@@ -266,8 +287,9 @@ class BoxPoseNode(Node):
         self.cameras = {name: Camera(name, **kw) for name, kw in self.camera_params.items()}
         self.pubs = [self.create_publisher(String, '~/boxes', 1),
                      self.create_publisher(MarkerArray, '~/markers', 1),
-                     self.create_publisher(PointCloud2, '~/cloud', 1)]
-        self.result_pub, self.marker_pub, self.cloud_pub = self.pubs
+                     self.create_publisher(PointCloud2, '~/cloud', 1),
+                     self.create_publisher(String, '~/top', 1)]
+        self.result_pub, self.marker_pub, self.cloud_pub, self.top_pub = self.pubs
         for cam in self.cameras.values():
             cam.debug_pub = self.create_publisher(CompressedImage, cam.debug_topic(), 1)
             self.pubs.append(cam.debug_pub)
@@ -286,7 +308,7 @@ class BoxPoseNode(Node):
             f'{c.name}({c.color_topic} + depth, TF {c.optical_frame or "영상 frame_id"}'
             + (', top_cut' if c.top_cut else '') + ')' for c in self.cameras.values())
         self.get_logger().info(
-            f'활성: 카메라 {cams}, 서비스 ~/estimate, ~/get_pose'
+            f'활성: 카메라 {cams}, 서비스 ~/estimate, ~/get_pose, ~/estimate_top'
             + (f', {self.auto_period}s 마다 자동 추정' if self.auto_period > 0 else ''))
         return TransitionCallbackReturn.SUCCESS
 
@@ -467,23 +489,24 @@ class BoxPoseNode(Node):
                                 + ('' if b.ok else f' NG: {b.reason}'))
         return response
 
-    def collect(self, timeout=5.0, alive=2.0):
+    def collect(self, timeout=5.0, alive=2.0, names=None):
         """
         요청 이후에 들어온 프레임 n_frames 장, 카메라별 {이름: [(컬러, 깊이), ...]}.
 
         최근 alive 초 안에 영상이 들어온 카메라만 기다림 (꺼진 카메라 때문에 timeout 만큼 늦지 않게).
-        그런 카메라가 하나도 없으면 전부 기다림 (막 켜진 경우).
+        그런 카메라가 하나도 없으면 전부 기다림 (막 켜진 경우). names: 이 카메라들만 (None = 전부).
         """
         now = time.monotonic()
-        cams = [c for c in self.cameras.values() if now - c.last_rx < alive]
+        pool = [c for c in self.cameras.values() if names is None or c.name in names]
+        cams = [c for c in pool if now - c.last_rx < alive]
         if cams:
-            for c in self.cameras.values():
+            for c in pool:
                 if c not in cams:
                     self.get_logger().warning(
                         f'{c.name}: {alive:.0f}s 동안 영상 없음 → 건너뜀 '
                         f'({c.color_topic} + {c.depth_topic}, 깊이가 켜졌는지 확인)',
                         throttle_duration_sec=30.0)
-        cams = cams or list(self.cameras.values())
+        cams = cams or pool
         with self.lock:
             for cam in cams:
                 cam.frames, cam.collecting = [], True
@@ -608,6 +631,101 @@ class BoxPoseNode(Node):
             f'th={np.rad2deg(b.beta[2]):+.1f} {"ok" if b.ok else "NG"}' for b in boxes)
         self.get_logger().info(f'{summary or "상자 없음"} ({time.monotonic() - start:.1f}s)')
         return bool(boxes) and all(b.ok for b in boxes), text
+
+    def on_estimate_top(self, request, response):
+        response.success, response.message = self.run_top()
+        return response
+
+    def run_top(self):
+        """위에서 내려다본 victim box 한 번 추정. (성공 여부, JSON 또는 실패 이유)."""
+        with self.run_lock:
+            if not self.active or self.detector is None:
+                return False, self.inactive_message()
+            return self._run_top()
+
+    def _run_top(self):
+        start = time.monotonic()
+        cam = self.cameras.get(self.top_camera)
+        if cam is None:
+            return self.fail(f'top_camera {self.top_camera} 가 cameras 에 없음')
+        spec = self.specs.get(self.top_box)
+        if spec is None:
+            return self.fail(f'box{self.top_box}_size 가 없음 (top_box)')
+        frames = self.collect(names=[cam.name]).get(cam.name, [])
+        if not self.active:
+            return self.fail('추정 중에 비활성으로 바뀜')
+        if not frames or cam.k is None:
+            return self.fail(f'{cam.name}: 영상 또는 camera_info 가 안 들어옴 '
+                             f'({cam.color_topic} + depth)')
+        results, errors, last = [], [], None
+        cp = self.cloud_params
+        for color_msg, depth_msg in frames:
+            try:
+                T = self.lookup(cam, color_msg.header)
+                depth = depth_to_array(depth_msg)
+            except (TransformException, ValueError) as e:
+                errors.append(str(e))
+                continue
+            res = estimate_top(depth, cam.k, T, spec, self.fit_params, self.top_params,
+                               cp.depth_scale, cp.z_floor, cp.max_points)
+            if res is None:
+                errors.append('상자 점이 모자람 (너무 멀거나 깊이 없음)')
+                continue
+            results.append(res)
+            last = (color_msg, depth_msg)
+        if not results:
+            return self.fail(f'top: {"; ".join(errors) or "결과 없음"}')
+        tspec = top_spec(spec, self.top_params)
+        merged = merge_frames([[Box(self.top_box, tspec, 1.0, r.beta, r.rms, r.n_points, r.ok,
+                                    r.reason, r.points, f'{cam.name} top')] for r in results],
+                              self.fit_params)
+        box = max(merged, key=lambda b: (b.ok, b.n_points))
+        r = results[-1]
+        floor_z = self.fit_params.floor_z
+        try:            # 그리퍼 ← 카메라: URDF 고정 관계 (팔 관절 오차와 상관없음)
+            tf = self.tf_buffer.lookup_transform(
+                self.top_gripper_frame, cam.optical_frame or last[0].header.frame_id, Time(),
+                timeout=Duration(seconds=0.2))
+            T_grip_cam = no_correction(tf_to_matrix(tf), cam.camera_offset)
+            off, yaw = gripper_offset(box.beta, tspec, floor_z, r.T, T_grip_cam,
+                                      self.top_tcp_offset)
+            grip = {'frame': self.top_gripper_frame, 'tcp_offset': self.top_tcp_offset,
+                    'dx': round(float(off[0]), 4), 'dy': round(float(off[1]), 4),
+                    'dz': round(float(off[2]), 4), 'yaw': round(yaw, 4)}
+        except TransformException as e:
+            grip = None
+            errors.append(f'그리퍼 TF 없음: {e}')
+        for e in errors:
+            self.get_logger().warning(f'top: {e}')
+        stamp = last[0].header.stamp
+        data = {
+            'frame_id': self.base_frame,
+            'stamp': stamp.sec + stamp.nanosec * 1e-9,
+            'n_frames': len(results), 'camera': cam.name,
+            'ok': bool(box.ok), 'reason': box.reason,
+            'x': float(box.beta[0]), 'y': float(box.beta[1]), 'z': floor_z + tspec.H / 2,
+            'theta': float(box.beta[2]),
+            'corners': corners(box.beta, tspec, floor_z).round(4).tolist(),
+            'rms': float(box.rms), 'n_points': int(box.n_points),
+            'height_above_top': round(float(r.T[2, 3] - floor_z - tspec.H), 4),
+            'gripper': grip,
+            'floor': {'ok': r.fix.ok, 'tilt_deg': round(r.fix.tilt_deg, 2),
+                      'dz': round(r.fix.dz, 4), 'reason': r.fix.reason},
+        }
+        self.last_top = data
+        text = json.dumps(data)
+        self.top_pub.publish(String(data=text))
+        if self.publish_markers:
+            self.marker_pub.publish(self.markers([box], stamp))
+        self.publish_debug(cam, [box], last, r.T)
+        self.publish_cloud([(last, r.T, cam.k)], stamp)
+        g = (f'그리퍼 기준 dx={grip["dx"]:+.3f} dy={grip["dy"]:+.3f} dz={grip["dz"]:+.3f} '
+             f'yaw={np.rad2deg(grip["yaw"]):+.1f}deg' if grip else '그리퍼 기준 없음')
+        self.get_logger().info(
+            f'top: x={box.beta[0]:+.3f} y={box.beta[1]:+.3f} th={np.rad2deg(box.beta[2]):+.1f}, '
+            f'{g}, {"ok" if box.ok else "NG " + box.reason}, {r.fix.describe()} '
+            f'({time.monotonic() - start:.1f}s)')
+        return bool(box.ok) and grip is not None, text
 
     def fail(self, reason):
         self.get_logger().warning(reason)
