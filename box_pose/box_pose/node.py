@@ -164,14 +164,21 @@ class BoxPoseNode(Node):
         self.work_group = MutuallyExclusiveCallbackGroup()
         self.debug_group = MutuallyExclusiveCallbackGroup()
         query_group = MutuallyExclusiveCallbackGroup()  # 추정 중에도 최근 결과는 바로 응답
+        # 추정 서비스는 자동 추정 타이머(work_group)와 다른 그룹: rclpy 실행기는 준비된 타이머를 서비스보다
+        # 먼저 돌리므로, 같은 그룹이면 추정이 auto_period 보다 오래 걸릴 때 서비스가 계속 밀림.
+        # 동시에 추정하지 않는 건 run_lock 이, 요청이 기다리는 동안 타이머가 끼어들지 않는 건 requests 가 맡음
+        service_group = MutuallyExclusiveCallbackGroup()
+        self.requests = 0                   # 기다리거나 처리 중인 추정 서비스 요청 수
         # 서비스는 상태와 상관없이 항상 있음 (부르는 쪽이 기다리다 멈추지 않게, 비활성이면 실패 응답)
         self.create_service(Trigger, '~/estimate', self.on_estimate,
-                            callback_group=self.work_group)
+                            callback_group=service_group)
         self.create_service(GetBoxPose, '~/get_pose', self.on_get_pose,
                             callback_group=query_group)
         self.create_service(Trigger, '~/estimate_top', self.on_estimate_top,
-                            callback_group=self.work_group)
+                            callback_group=service_group)
         self.last_top = None                # 최근 ~/estimate_top 결과 (dict)
+        # 결과 영상은 한 번만 내면 와이파이(모니터 best effort)에서 잘 사라져서 몇 번 더 냄 [메시지, 남은 횟수]
+        self.top_repeat = [None, 0]
 
         if autostart:
             if self.trigger_configure() == TransitionCallbackReturn.SUCCESS:
@@ -401,8 +408,9 @@ class BoxPoseNode(Node):
                                                                    slop=0.03)
             cam.sync.registerCallback(lambda c, d, cam=cam: self.on_images(cam, c, d))
         if self.auto_period > 0:
-            self.io.append(self.create_timer(self.auto_period, self.run,
+            self.io.append(self.create_timer(self.auto_period, self.auto_run,
                                              callback_group=self.work_group))
+        self.io.append(self.create_timer(0.5, self.repeat_top, callback_group=self.debug_group))
         if self.debug_period > 0:
             self.io.append(self.create_timer(self.debug_period, self.live_debug,
                                              callback_group=self.debug_group))
@@ -452,8 +460,36 @@ class BoxPoseNode(Node):
                 cam.enough.set()
 
     def on_estimate(self, request, response):
-        response.success, response.message = self.run()
+        with self.request():
+            response.success, response.message = self.run()
         return response
+
+    def request(self):
+        """추정 서비스 요청 표시 (with). 표시된 동안 자동 추정 타이머는 쉼."""
+        node = self
+
+        class _Pending:
+            def __enter__(self):
+                with node.lock:
+                    node.requests += 1
+
+            def __exit__(self, *exc):
+                with node.lock:
+                    node.requests -= 1
+        return _Pending()
+
+    def auto_run(self):
+        """auto_period 타이머: 서비스 요청이 기다리고 있으면 건너뜀 (요청이 먼저)."""
+        if self.requests:
+            return
+        self.run()
+
+    def repeat_top(self):
+        msg, left = self.top_repeat
+        if msg is None or left <= 0 or not self.pubs:
+            return
+        self.top_repeat[1] = left - 1
+        self.top_debug_pub.publish(msg)
 
     def on_get_pose(self, request, response):
         """최근(refresh 면 새로 추정한) 결과에서 class_name 상자를 골라 응답."""
@@ -464,7 +500,8 @@ class BoxPoseNode(Node):
             return response
         if request.refresh:
             before = self.last
-            ok, text = self.run()
+            with self.request():
+                ok, text = self.run()
             if self.last is before:         # 추정 자체가 안 됨 (영상·TF 없음 등)
                 response.success, response.message = False, text
                 return response
@@ -640,7 +677,8 @@ class BoxPoseNode(Node):
         return bool(boxes) and all(b.ok for b in boxes), text
 
     def on_estimate_top(self, request, response):
-        response.success, response.message = self.run_top()
+        with self.request():
+            response.success, response.message = self.run_top()
         return response
 
     def run_top(self):
@@ -730,7 +768,9 @@ class BoxPoseNode(Node):
         if self.publish_markers:
             self.top_marker_pub.publish(self.top_markers(box, stamp, tcp_base, grip))
         self.publish_debug(cam, [box], last, r.T)
-        self.top_debug_pub.publish(self.top_debug_image(last[0], box, r.T, cam.k, aim, grip))
+        top_img = self.top_debug_image(last[0], box, r.T, cam.k, aim, grip)
+        self.top_debug_pub.publish(top_img)
+        self.top_repeat = [top_img, 4]                  # 0.5 초 간격으로 4 번 더
         self.publish_cloud([(last, r.T, cam.k)], stamp)
         g = (f'그리퍼 기준 dx={grip["dx"]:+.3f} dy={grip["dy"]:+.3f} dz={grip["dz"]:+.3f} '
              f'yaw={np.rad2deg(grip["yaw"]):+.1f}deg' if grip else '그리퍼 기준 없음')
