@@ -27,6 +27,8 @@ auto_period > 0 이면 그 주기로 스스로 추정 (디버그용).
 YOLO 없이 깊이 화면 전체로 열린 상자 + 열십자 칸막이를 맞추고, 결과를 base 좌표와 함께
 그리퍼 기준(TCP → 상자 윗면 가운데, gripper_base_link 축)으로 응답 message 와 ~/top 에 JSON 으로 냄.
 ~/top/markers: 그 상자(주황) + TCP → 윗면 가운데 화살표(하늘색) + 오프셋 글자 (transient local).
+~/top/debug/compressed: 손목 영상 + 상자 / 칸막이 + 가운데(+) + 접근축이 윗면 높이에 닿는 곳(○) → 화살표
+                        + 옮길 양 글자. 추정할 때마다 한 장 (luco_monitor CAM_ARM 칸에 잠깐 뜸).
 팔 관절 TF 는 오차가 있지만 그리퍼 ← 카메라는 고정이라 그리퍼 기준 값으로 팔을 옮기는 게 더 정확함.
 
 라이프사이클 노드: active 일 때만 카메라를 구독하고 추정함 (BoxPoseNode 독스트링).
@@ -63,7 +65,7 @@ from .floor import floor_correction, FloorParams
 from .estimator import (Box, CloudParams, estimate_frame, merge_cameras, merge_frames,
                         seeds_from, select_boxes)
 from .interface import box_to_msg
-from .top_view import estimate_top, gripper_offset, top_spec, TopParams
+from .top_view import approach_hit, draw_top, estimate_top, gripper_offset, top_spec, TopParams
 
 
 def color_to_bgr(msg):
@@ -291,9 +293,10 @@ class BoxPoseNode(Node):
                      self.create_publisher(PointCloud2, '~/cloud', 1),
                      self.create_publisher(String, '~/top', 1),
                      self.create_publisher(MarkerArray, '~/top/markers', QoSProfile(
-                         depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))]
+                         depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)),
+                     self.create_publisher(CompressedImage, '~/top/debug/compressed', 1)]
         (self.result_pub, self.marker_pub, self.cloud_pub, self.top_pub,
-         self.top_marker_pub) = self.pubs
+         self.top_marker_pub, self.top_debug_pub) = self.pubs
         for cam in self.cameras.values():
             cam.debug_pub = self.create_publisher(CompressedImage, cam.debug_topic(), 1)
             self.pubs.append(cam.debug_pub)
@@ -686,7 +689,7 @@ class BoxPoseNode(Node):
         box = max(merged, key=lambda b: (b.ok, b.n_points))
         r = results[-1]
         floor_z = self.fit_params.floor_z
-        tcp_base = None
+        tcp_base = aim = None
         try:            # 그리퍼 ← 카메라: URDF 고정 관계 (팔 관절 오차와 상관없음)
             tf = self.tf_buffer.lookup_transform(
                 self.top_gripper_frame, cam.optical_frame or last[0].header.frame_id, Time(),
@@ -697,6 +700,7 @@ class BoxPoseNode(Node):
             # TCP 를 base 로 (바닥 보정한 카메라를 거쳐서: 마커의 화살표가 실제 보이는 관계와 같게)
             tcp_base = transform(np.array([self.top_tcp_offset]),
                                  r.T @ np.linalg.inv(T_grip_cam))[0]
+            aim = approach_hit(r.T, T_grip_cam, self.top_tcp_offset, floor_z + tspec.H)
             grip = {'frame': self.top_gripper_frame, 'tcp_offset': self.top_tcp_offset,
                     'dx': round(float(off[0]), 4), 'dy': round(float(off[1]), 4),
                     'dz': round(float(off[2]), 4), 'yaw': round(yaw, 4)}
@@ -726,6 +730,7 @@ class BoxPoseNode(Node):
         if self.publish_markers:
             self.top_marker_pub.publish(self.top_markers(box, stamp, tcp_base, grip))
         self.publish_debug(cam, [box], last, r.T)
+        self.top_debug_pub.publish(self.top_debug_image(last[0], box, r.T, cam.k, aim, grip))
         self.publish_cloud([(last, r.T, cam.k)], stamp)
         g = (f'그리퍼 기준 dx={grip["dx"]:+.3f} dy={grip["dy"]:+.3f} dz={grip["dz"]:+.3f} '
              f'yaw={np.rad2deg(grip["yaw"]):+.1f}deg' if grip else '그리퍼 기준 없음')
@@ -800,6 +805,19 @@ class BoxPoseNode(Node):
                      f'dz={grip["dz"] * 100:+.1f} cm yaw={np.rad2deg(grip["yaw"]):+.1f}')
         array.markers.append(text)
         return array
+
+    def top_debug_image(self, color_msg, box, T, k, aim, grip):
+        """~/top/debug/compressed: 손목 영상 + 상자 + 가운데 + 접근축이 닿는 곳 + 옮길 양 (모니터 CAM_ARM)."""
+        lines = [f'TOP {"OK" if box.ok else "NG " + box.reason}']
+        if grip is not None:
+            lines.append(f'dy {grip["dy"] * 100:+.1f}  dz {grip["dz"] * 100:+.1f} cm  '
+                         f'yaw {np.rad2deg(grip["yaw"]):+.1f}')
+            lines.append(f'dx {grip["dx"] * 100:+.1f} cm (approach)')
+        img = draw_top(color_to_bgr(color_msg), box.beta, box.spec, self.fit_params.floor_z, T,
+                       k, aim, lines, box.ok)
+        msg = CompressedImage(header=color_msg.header, format='jpeg')
+        msg.data = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+        return msg
 
     def draw_dets(self, img, dets):
         """검출: 마스크 윤곽 + 바깥 사각형 + 이름 / 점수. 추정하는 상자 종류는 초록, 그 밖은 주황."""

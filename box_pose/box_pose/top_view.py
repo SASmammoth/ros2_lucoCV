@@ -11,6 +11,7 @@ YOLO 검출 없이 깊이 영상 전체를 씀: 일정 높이 아래로 내려�
 """
 from dataclasses import dataclass, field, replace
 
+import cv2
 import numpy as np
 
 from .box_fit import fit_box, FitParams, wrap
@@ -106,3 +107,77 @@ def gripper_offset(beta, spec, floor_z, T_base_cam, T_grip_cam, tcp=(0.0, 0.0, 0
     edge = R_gb @ np.array([np.cos(th), np.sin(th), 0.0])
     yaw = normalize(wrap(np.arctan2(edge[2], edge[1])), 4)
     return p_grip - np.asarray(tcp, float), float(yaw)
+
+
+def approach_hit(T_base_cam, T_grip_cam, tcp, z, axis=(-1.0, 0.0, 0.0)):
+    """
+    그리퍼 접근축(TCP 에서 axis 방향, 그리퍼 좌표)이 높이 z 평면과 만나는 점 (base). 수평에 가까우면 None.
+
+    상자 윗면 높이를 주면 "지금 그대로 내리면 닿는 곳" → 상자 가운데와의 차이가 옆으로 옮길 양.
+    """
+    T_base_grip = T_base_cam @ np.linalg.inv(T_grip_cam)
+    o = T_base_grip[:3, :3] @ np.asarray(tcp, float) + T_base_grip[:3, 3]
+    d = T_base_grip[:3, :3] @ np.asarray(axis, float)
+    if d[2] > -0.2:
+        return None
+    return o + d * (z - o[2]) / d[2]
+
+
+def project(points, T, k):
+    """base 점들 → 영상 픽셀 (N×2 int). 카메라 뒤(z < 5 cm) 점이 있으면 None."""
+    cam = (np.atleast_2d(points) - T[:3, 3]) @ T[:3, :3]
+    if np.any(cam[:, 2] < 0.05):
+        return None
+    fx, fy, cx, cy = k
+    return np.round(np.stack([cam[:, 0] / cam[:, 2] * fx + cx,
+                              cam[:, 1] / cam[:, 2] * fy + cy], axis=1)).astype(int)
+
+
+def draw_top(img, beta, spec, floor_z, T, k, aim=None, lines=(), ok=True):
+    """
+    위에서 본 결과를 영상에 그림 (모니터 CAM_ARM 칸용).
+
+    상자 와이어(주황 / NG 빨강), 칸막이 윗선, 윗면 가운데(+), aim(접근축이 윗면 높이에 닿는 곳, 하늘색 ○)
+    에서 가운데로 화살표, 왼쪽 위에 lines 글자.
+    """
+    color = (0, 160, 255) if ok else (0, 0, 255)
+    x, y, th = beta
+    c, s = np.cos(th), np.sin(th)
+    R = np.array([[c, -s], [s, c]])
+
+    def to_base(local_xy, z):
+        xy = np.atleast_2d(local_xy) @ R.T + [x, y]
+        return np.column_stack([xy, np.full(len(xy), z)])
+
+    half = np.array([spec.L, spec.W]) / 2
+    sq = np.array([[1, 1], [-1, 1], [-1, -1], [1, -1]]) * half
+    for z in (floor_z, floor_z + spec.H):
+        px = project(to_base(sq, z), T, k)
+        if px is not None:
+            cv2.polylines(img, [px.reshape(-1, 1, 2)], True, color, 2 if z > floor_z else 1)
+    if spec.divider_h > 0:                      # 칸막이 윗선 (열십자)
+        zd = floor_z + spec.floor_t + spec.divider_h
+        inner = half - spec.wall_t
+        for a, b in (([inner[0], 0], [-inner[0], 0]), ([0, inner[1]], [0, -inner[1]])):
+            px = project(to_base([a, b], zd), T, k)
+            if px is not None:
+                cv2.line(img, tuple(px[0]), tuple(px[1]), color, 1, cv2.LINE_AA)
+    top = to_base([0.0, 0.0], floor_z + spec.H)
+    pc = project(top, T, k)
+    if pc is not None:
+        cv2.drawMarker(img, tuple(pc[0]), color, cv2.MARKER_CROSS, 30, 2)
+    if aim is not None:
+        pa = project(aim, T, k)
+        if pa is not None:
+            cv2.circle(img, tuple(pa[0]), 12, (255, 200, 0), 2, cv2.LINE_AA)
+            if pc is not None and np.hypot(*(pc[0] - pa[0])) > 4:
+                cv2.arrowedLine(img, tuple(pa[0]), tuple(pc[0]), (255, 200, 0), 2, cv2.LINE_AA,
+                                tipLength=0.15)
+    scale = img.shape[1] / 640                  # 모니터 칸에서 작아지므로 크게 (640 폭 기준 1.0)
+    for i, text in enumerate(lines):
+        org = (int(10 * scale), int((36 + 38 * i) * scale))
+        cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), int(5 * scale),
+                    cv2.LINE_AA)
+        cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255),
+                    max(1, int(2 * scale)), cv2.LINE_AA)
+    return img
