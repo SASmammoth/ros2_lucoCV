@@ -22,7 +22,7 @@ class RotParams:
     imgsz: int = 640
     conf_min: float = 0.25     # 탐지 최소 신뢰도
     crop_margin: float = 0.15  # 박스를 이만큼 키워서 크롭
-    shrink: float = 0.65       # 마스크 타원 반지름을 이 비율로 줄임 (캔 옆면 그늘 제거)
+    shrink: float = 0.75       # 마스크 타원 반지름을 이 비율로 줄임 (캔 옆면 그늘 제거)
     dark_ratio: float = 0.5    # 마스크 안 중앙값의 이 비율보다 어두우면 '어두운 픽셀'
     open_frac: float = 0.02    # 열림 커널 = 지름 × 이 값 (얇은 선 제거)
     area_min: float = 0.001    # 점 넓이 범위 (지름² 대비)

@@ -84,6 +84,27 @@ def image_to_bgr(msg):
     raise ValueError(f'지원하지 않는 영상 인코딩: {msg.encoding}')
 
 
+FONT = cv2.FONT_HERSHEY_DUPLEX
+
+
+def fit_scale(text, w, h, max_h=0.55):
+    """폭 w, 높이 h 칸에 들어가는 가장 큰 글자 배율 (글자 높이 <= h * max_h)"""
+    (tw, th), _ = cv2.getTextSize(text, FONT, 1.0, 2)
+    return min(h * max_h / max(th, 1), w / max(tw, 1))
+
+
+def fit_text(img, text, rect, color, max_h=0.55, scale=None):
+    """rect = (x, y, w, h) 안에 글씨 (scale 이 없으면 가능한 크게), 세로 가운데."""
+    x, y, w, h = rect
+    if scale is None:
+        scale = fit_scale(text, w, h, max_h)
+    th_px = max(1, int(round(2 * scale)))
+    (_, th), _ = cv2.getTextSize(text, FONT, scale, th_px)
+    org = (int(x), int(y + (h + th) / 2))
+    cv2.putText(img, text, org, FONT, scale, (0, 0, 0), th_px + max(2, th_px), cv2.LINE_AA)
+    cv2.putText(img, text, org, FONT, scale, color, th_px, cv2.LINE_AA)
+
+
 class VisionNode(Node):
     def __init__(self):
         super().__init__('victim_box_node')
@@ -126,9 +147,13 @@ class VisionNode(Node):
         # 화면
         self.debug_fps = p('debug_fps', 5.0).value
         self.debug_scale = p('debug_scale', 0.6).value
-        self.debug_quality = p('debug_quality', 75).value
-        self.debug_layout = p('debug_layout', 'full').value   # full = all_live 화면, overlay = 왼쪽만
-        self.debug_text_scale = p('debug_text_scale', 1.6).value   # 글자 크기 배율 (모니터에서 읽기 쉽게)
+        self.debug_quality = p('debug_quality', 85).value
+        # monitor = all_live 화면(글씨 없이) + 위아래 결과 띠, 모니터 칸 비율에 맞춤 (기본)
+        # full = all_live 화면 그대로, overlay = 왼쪽 원본만
+        self.debug_layout = p('debug_layout', 'monitor').value
+        self.debug_text_scale = p('debug_text_scale', 1.6).value   # full / overlay 글자 크기 배율
+        self.debug_width = p('debug_width', 1600).value       # monitor: 보내는 영상 가로 (px)
+        self.debug_aspect = p('debug_aspect', 1.42).value     # monitor: 가로 / 세로 (모니터 큰 칸 비율)
         self.show = p('show', False).value                    # true: 이 PC 에 cv2 창도 띄움
         autostart = p('autostart', 'active').value
 
@@ -410,7 +435,9 @@ class VisionNode(Node):
                      f'done {len(job["done"])}/{len(job["missions"])}')
         else:
             extra = 'FREE RUN'
-        if self.debug_layout == 'overlay':
+        if self.debug_layout == 'monitor':
+            vis = self.monitor_view(img, res, now)
+        elif self.debug_layout == 'overlay':
             vis = self.al.draw_all(img, res)
             s = self.al.VIEW_H / vis.shape[0]
             vis = cv2.resize(vis, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
@@ -429,7 +456,7 @@ class VisionNode(Node):
             cv2.waitKey(1)
         if not want_pub:
             return
-        if self.debug_scale != 1.0:
+        if self.debug_scale != 1.0 and self.debug_layout != 'monitor':
             vis = cv2.resize(vis, None, fx=self.debug_scale, fy=self.debug_scale,
                              interpolation=cv2.INTER_AREA)
         ok, buf = cv2.imencode('.jpg', vis, [cv2.IMWRITE_JPEG_QUALITY, int(self.debug_quality)])
@@ -439,6 +466,75 @@ class VisionNode(Node):
             m.format = 'jpeg'
             m.data = buf.tobytes()
             self.debug_pub.publish(m)
+
+    def mission_text(self, m, res):
+        """미션 m 의 결과 한 줄과 색: 확정 = 초록, 실패 = 빨강, 진행 중 = 노랑."""
+        J, job, al = self.J, self.job, self.al
+        done = job['done'].get(m) if job is not None else self.free.get(m)
+        if done:
+            return f'{NAME[m]} {done}', (al.RED if done.startswith('FAIL') else al.GREEN)
+        if m == 'ring':
+            r = res.get('ring')
+            st = r.status.value if r is not None else '-'
+            msg = f'{st}  vote {len(J.ring_v.hist)}/{J.args.vote}'
+        elif m == 'rot':
+            tr = J.rot_t
+            msg = 'searching' if tr.t_start is None else f'{tr.status}  {tr.change:+.1f} deg'
+        elif m == 'qr':
+            q = res.get('qr')
+            msg = 'reading' if q is not None and q.poly is not None else 'searching'
+        else:
+            c = J.haz_v.confirmed()
+            msg = (', '.join(sorted(c)) + '  (settling)') if c else 'searching'
+        return f'{NAME[m]} ... {msg}', al.YELLOW
+
+    def monitor_view(self, img, res, now):
+        """모니터 큰 칸용: all_live 화면(글씨 없이)을 debug_width 로 맞추고, 칸 비율(debug_aspect)이
+        되게 위아래 띠를 붙여 위에는 미션 결과(크게), 아래에는 작업 상태를 씀. 글씨는 최종 해상도에서
+        그려서 선명하게."""
+        al = self.al
+        body = al.compose(img, res, self.J, live=True, text=False)
+        W = int(self.debug_width)
+        s = W / body.shape[1]
+        body = cv2.resize(body, (W, int(round(body.shape[0] * s))),
+                          interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
+        H = max(int(round(W / max(self.debug_aspect, 0.1))), body.shape[0])
+        band = H - body.shape[0]
+        top_h = int(band * 0.62)
+        bot_h = band - top_h
+        out = np.zeros((H, W, 3), np.uint8)
+        out[top_h:top_h + body.shape[0]] = body
+
+        # 위: 미션 결과 2 × 2 (켜진 미션만, 1개면 한 줄 전체)
+        items = [self.mission_text(m, res) for m in TASKS if self.J.on[m]]
+        if items and top_h > 20:
+            cols = 1 if len(items) == 1 else 2
+            rows = (len(items) + cols - 1) // cols
+            cw, ch = W // cols, top_h // rows
+            pad = 24
+            # 네 칸 글자 크기를 같게 (가장 긴 글이 들어가는 크기)
+            sc = min(fit_scale(text, cw - 2 * pad, ch, 0.5) for text, _ in items)
+            for i, (text, col) in enumerate(items):
+                x0, y0 = (i % cols) * cw, (i // cols) * ch
+                fit_text(out, text, (x0 + pad, y0, cw - 2 * pad, ch), col, scale=sc)
+        # 아래: 작업 상태 (크게) + fps / 처리 시간 (작게)
+        job = self.job
+        if job is not None:
+            line1 = (f'JOB  {now - job["t0"]:.0f}/{self.timeout:.0f}s   '
+                     f'done {len(job["done"])}/{len(job["missions"])}')
+            col1 = al.WHITE
+        else:
+            st = (self.last_status or 'FREE RUN').split(':')[0]
+            line1 = st.upper() if st != 'waiting_start' else 'FREE RUN'
+            col1 = al.GREEN if st == 'succeeded' else (al.RED if st == 'failed' else al.WHITE)
+        ms = res.get('_ms', {})
+        line2 = f'{self.fps:.1f} fps   ' + '  '.join(f'{n} {v:.0f}ms' for n, v in ms.items())
+        if bot_h > 20:
+            y0 = H - bot_h
+            fit_text(out, line1, (24, y0, W - 48, int(bot_h * 0.6)), col1, max_h=0.42)
+            fit_text(out, line2, (24, y0 + int(bot_h * 0.6), W - 48, bot_h - int(bot_h * 0.6)),
+                     al.GRAY, max_h=0.4)
+        return out
 
     # ---------------- 태스크 플래너 ----------------
     def status(self, s, warn=False):

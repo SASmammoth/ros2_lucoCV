@@ -34,7 +34,9 @@ victim_box_node:
 
     # 화면 (/victim_box/debug/image/compressed)
     debug_fps: 5.0
-    debug_scale: 0.6             # all_live 화면 (약 2000x720) 에 곱함
-    debug_quality: 75
-    debug_layout: full           # full = all_live 화면, overlay = 원본 + 결과 글만
-    debug_text_scale: 1.6        # 화면 글자 크기 배율 (모니터에서 읽기 쉽게, 1.0 = all_live 그대로)
+    debug_layout: monitor        # monitor = 큰 칸 비율 + 위아래 결과 띠 / full = all_live / overlay
+    debug_width: 1600            # monitor: 보내는 영상 가로 (px)
+    debug_aspect: 1.42           # monitor: 가로 / 세로 (모니터 큰 칸 비율에 맞춤)
+    debug_quality: 85
+    debug_scale: 0.6             # full / overlay: all_live 화면 (약 2000x720) 에 곱함
+    debug_text_scale: 1.6        # full / overlay: 글자 크기 배율 (1.0 = all_live 그대로)

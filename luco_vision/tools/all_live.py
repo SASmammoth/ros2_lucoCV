@@ -238,23 +238,29 @@ def tile(img, title, lines=(), ts=1.0):
     return t
 
 
-def compose(img, res, J, live, fps=None, extra="", text_scale=1.0):
-    """text_scale: 글자 크기 배율 (victim_box_node 가 모니터용으로 키움)"""
-    k = text_scale
-    left = draw_all(img, res)
-    s = VIEW_H / left.shape[0]
-    left = cv2.resize(left, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
-
+def compose_text(left, res, J, live, fps=None, extra="", k=1.0):
+    """왼쪽 화면 위: 미션별 요약, 아래: 켜짐 / 시간(ms) / fps / extra (k: 글자 크기 배율)"""
     y = int(30 * k)
     for _, line, col in J.summary(res, live):
         put_lines(left, [line], org=(10, y), scale=0.6 * k, color=col)
         y += int(28 * k)
     ms = res.get("_ms", {})
-    timing = "  ".join(f"{k} {v:.0f}" for k, v in ms.items())
-    onoff = " ".join(f"{i + 1}:{k}{'' if J.on[k] else '(off)'}" for i, k in enumerate(TASKS))
+    timing = "  ".join(f"{n} {v:.0f}" for n, v in ms.items())
+    onoff = " ".join(f"{i + 1}:{n}{'' if J.on[n] else '(off)'}" for i, n in enumerate(TASKS))
     bottom = [onoff, f"ms  {timing}"] + [b for b in (f"{fps:.1f} fps" if fps else "", extra) if b]
     dy = int(32 * 0.55 * k / 0.7)
     put_lines(left, bottom, org=(10, VIEW_H - 20 - dy * (len(bottom) - 1)), scale=0.55 * k)
+
+
+def compose(img, res, J, live, fps=None, extra="", text_scale=1.0, text=True):
+    """text_scale: 글자 크기 배율. text=False: 왼쪽 화면 위 / 아래 글씨를 안 씀
+    (victim_box_node 의 monitor 화면은 결과 글을 위아래 띠에 따로 씀)"""
+    k = text_scale
+    left = draw_all(img, res)
+    s = VIEW_H / left.shape[0]
+    left = cv2.resize(left, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+    if text:
+        compose_text(left, res, J, live, fps, extra, k)
 
     # 오른쪽 2×2: 원형 표적 보정 / 회전 그래프 / QR 입력 / 하즈맷 크롭
     if "ring" in res:
