@@ -26,6 +26,7 @@ auto_period > 0 이면 그 주기로 스스로 추정 (디버그용).
 ~/estimate_top (std_srvs/Trigger): 손목 카메라로 victim box 를 위에서 내려다볼 때 (top_view.py).
 YOLO 없이 깊이 화면 전체로 열린 상자 + 열십자 칸막이를 맞추고, 결과를 base 좌표와 함께
 그리퍼 기준(TCP → 상자 윗면 가운데, gripper_base_link 축)으로 응답 message 와 ~/top 에 JSON 으로 냄.
+~/top/markers: 그 상자(주황) + TCP → 윗면 가운데 화살표(하늘색) + 오프셋 글자 (transient local).
 팔 관절 TF 는 오차가 있지만 그리퍼 ← 카메라는 고정이라 그리퍼 기준 값으로 팔을 옮기는 게 더 정확함.
 
 라이프사이클 노드: active 일 때만 카메라를 구독하고 추정함 (BoxPoseNode 독스트링).
@@ -56,7 +57,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 from .box_fit import BoxSpec, corners, FitParams
 from .camera_calib import APPLIED_TOPIC, CameraCalib, no_correction, parse_applied
-from .cloud import draw_wireframe, EDGES
+from .cloud import draw_wireframe, EDGES, transform
 from .detector import Detector
 from .floor import floor_correction, FloorParams
 from .estimator import (Box, CloudParams, estimate_frame, merge_cameras, merge_frames,
@@ -288,8 +289,11 @@ class BoxPoseNode(Node):
         self.pubs = [self.create_publisher(String, '~/boxes', 1),
                      self.create_publisher(MarkerArray, '~/markers', 1),
                      self.create_publisher(PointCloud2, '~/cloud', 1),
-                     self.create_publisher(String, '~/top', 1)]
-        self.result_pub, self.marker_pub, self.cloud_pub, self.top_pub = self.pubs
+                     self.create_publisher(String, '~/top', 1),
+                     self.create_publisher(MarkerArray, '~/top/markers', QoSProfile(
+                         depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))]
+        (self.result_pub, self.marker_pub, self.cloud_pub, self.top_pub,
+         self.top_marker_pub) = self.pubs
         for cam in self.cameras.values():
             cam.debug_pub = self.create_publisher(CompressedImage, cam.debug_topic(), 1)
             self.pubs.append(cam.debug_pub)
@@ -682,6 +686,7 @@ class BoxPoseNode(Node):
         box = max(merged, key=lambda b: (b.ok, b.n_points))
         r = results[-1]
         floor_z = self.fit_params.floor_z
+        tcp_base = None
         try:            # 그리퍼 ← 카메라: URDF 고정 관계 (팔 관절 오차와 상관없음)
             tf = self.tf_buffer.lookup_transform(
                 self.top_gripper_frame, cam.optical_frame or last[0].header.frame_id, Time(),
@@ -689,6 +694,9 @@ class BoxPoseNode(Node):
             T_grip_cam = no_correction(tf_to_matrix(tf), cam.camera_offset)
             off, yaw = gripper_offset(box.beta, tspec, floor_z, r.T, T_grip_cam,
                                       self.top_tcp_offset)
+            # TCP 를 base 로 (바닥 보정한 카메라를 거쳐서: 마커의 화살표가 실제 보이는 관계와 같게)
+            tcp_base = transform(np.array([self.top_tcp_offset]),
+                                 r.T @ np.linalg.inv(T_grip_cam))[0]
             grip = {'frame': self.top_gripper_frame, 'tcp_offset': self.top_tcp_offset,
                     'dx': round(float(off[0]), 4), 'dy': round(float(off[1]), 4),
                     'dz': round(float(off[2]), 4), 'yaw': round(yaw, 4)}
@@ -716,7 +724,7 @@ class BoxPoseNode(Node):
         text = json.dumps(data)
         self.top_pub.publish(String(data=text))
         if self.publish_markers:
-            self.marker_pub.publish(self.markers([box], stamp))
+            self.top_marker_pub.publish(self.top_markers(box, stamp, tcp_base, grip))
         self.publish_debug(cam, [box], last, r.T)
         self.publish_cloud([(last, r.T, cam.k)], stamp)
         g = (f'그리퍼 기준 dx={grip["dx"]:+.3f} dy={grip["dy"]:+.3f} dz={grip["dz"]:+.3f} '
@@ -757,6 +765,40 @@ class BoxPoseNode(Node):
             label.text = f'{box.spec.name} ({box.camera})' if box.camera else box.spec.name
             label.pose.position.x, label.pose.position.y = map(float, box.beta[:2])
             label.pose.position.z = float(c[:, 2].max() + 0.04)
+        return array
+
+    def top_markers(self, box, stamp, tcp_base, grip):
+        """~/estimate_top 결과: 상자(markers 와 같은 모양, 주황) + TCP → 윗면 가운데 화살표 + 오프셋 글자."""
+        array = self.markers([box], stamp)
+        for m in array.markers:
+            if m.action == Marker.ADD and m.ns in ('wire', 'corners'):
+                m.color.r, m.color.g, m.color.b = (1.0, 0.6, 0.0) if box.ok else (1.0, 0.2, 0.2)
+        if tcp_base is None:
+            return array
+        top = np.array([box.beta[0], box.beta[1], self.fit_params.floor_z + box.spec.H])
+        for i, (kind, ns, scale, color, pts) in enumerate((
+                (Marker.ARROW, 'tcp_to_box', 0.006, (0.2, 0.8, 1.0), (tcp_base, top)),
+                (Marker.SPHERE_LIST, 'tcp', 0.02, (0.2, 0.8, 1.0), (tcp_base,)))):
+            m = Marker(ns=ns, id=0, type=kind, action=Marker.ADD)
+            m.header.frame_id, m.header.stamp = self.base_frame, stamp
+            m.pose.orientation.w = 1.0
+            m.scale.x = m.scale.y = m.scale.z = scale
+            if kind == Marker.ARROW:
+                m.scale.y, m.scale.z = 0.012, 0.02     # 몸통 지름, 머리 지름 / 길이
+            m.color.r, m.color.g, m.color.b = color
+            m.color.a = 1.0
+            m.points = [Point(x=float(a), y=float(b), z=float(c)) for a, b, c in pts]
+            array.markers.append(m)
+        text = Marker(ns='offset', id=0, type=Marker.TEXT_VIEW_FACING, action=Marker.ADD)
+        text.header.frame_id, text.header.stamp = self.base_frame, stamp
+        text.pose.orientation.w = 1.0
+        text.pose.position.x, text.pose.position.y = float(tcp_base[0]), float(tcp_base[1])
+        text.pose.position.z = float(tcp_base[2] + 0.06)
+        text.scale.z = 0.03
+        text.color.r = text.color.g = text.color.b = text.color.a = 1.0
+        text.text = (f'TCP dx={grip["dx"] * 100:+.1f} dy={grip["dy"] * 100:+.1f} '
+                     f'dz={grip["dz"] * 100:+.1f} cm yaw={np.rad2deg(grip["yaw"]):+.1f}')
+        array.markers.append(text)
         return array
 
     def draw_dets(self, img, dets):
