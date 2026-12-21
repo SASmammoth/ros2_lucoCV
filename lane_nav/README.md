@@ -144,9 +144,9 @@ ros2 topic echo /camera_calib/status
 - 주행 모드 (`lane_drive` 의 `drive_mode`). 두 제어기를 같이 띄워 두고(비활성) 출발할 때 고른 쪽만 활성:
   | 모드 | 제어기 | 장애물 | 지역 지도 |
   |---|---|---|---|
-  | `rpp` (기본) | `/lane/controller_server` RPP 20 Hz | 멈춤 (RPP 충돌 예상 + collision_monitor) | 헤드 깊이 [+ 라이다] |
+  | `rpp` | `/lane/controller_server` RPP 20 Hz | 멈춤 (RPP 충돌 예상 + collision_monitor) | 헤드 깊이 [+ 라이다] |
   | `mppi` | `/lane_mppi/controller_server` MPPI 10 Hz | 비용이 높은 쪽을 피할 수 있음, 정지는 collision_monitor | 헤드 깊이 [+ 라이다] (12-18 지도) |
-  | `mppi_lane` | `/lane_mppi_lane/controller_server` MPPI 10 Hz | 회피 없음, 정지는 collision_monitor 만 | 흰 선 벽 (`/lane_grid`, 바퀴 외형) |
+  | `mppi_lane` (기본) | `/lane_mppi_lane/controller_server` MPPI 10 Hz | 회피 없음, 정지는 collision_monitor 만 | 흰 선 벽 (`/lane_grid`, 바퀴 외형) |
   | `mppi_1218` | `/lane_mppi_1218/controller_server` MPPI 10 Hz | 12-18 처음 MPPI 그대로 (크리틱 · 지도, 비교용) | 헤드 깊이 [+ 라이다] |
 
   바꾸기 (다음 출발부터, 주행 중에는 거절): luco_monitor `2D DRIVE` 칸, 또는
@@ -195,7 +195,7 @@ ros2 topic echo /camera_calib/status
 ```bash
 ros2 launch luco_bringup luco.launch.py with_cameras:=false use_mock_arm:=true pan_fixed:=false
 ros2 launch lane_nav lane_nav.launch.py
-ros2 launch lane_nav drive.launch.py                           # 처음 모드: controller:=mppi_lane, 라이다도: use_lidar:=true
+ros2 launch lane_nav drive.launch.py                           # 처음 모드 mppi_lane (기본), RPP 는 controller:=rpp, 라이다도: use_lidar:=true
 ros2 service call /lane_drive/start std_srvs/srv/Trigger       # 출발 (lane_path_node 도 같이 시작)
 ros2 topic echo /lane_drive/status                             # starting -> running | finishing | stopped: .. -> succeeded | failed: ..
 ros2 service call /lane_drive/cancel std_srvs/srv/Trigger      # 정지

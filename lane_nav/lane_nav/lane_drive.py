@@ -116,7 +116,7 @@ class LaneDrive(Node):
         self.wait_start = p('wait_start', True).value
         self.controller_id = p('controller_id', 'LaneFollow').value
         # 주행 모드별 제어기 (위 docstring)
-        self.drive_mode = p('drive_mode', 'rpp').value
+        self.drive_mode = p('drive_mode', 'mppi_lane').value
         ns = {m: 'lane' if m == 'rpp' else f'lane_{m}' for m in MODES}     # 기본 네임스페이스
         servers = {m: p(f'{m}_server', f'{ns[m]}/controller_server').value for m in MODES}
         actions = {m: p(f'{m}_action', f'/{ns[m]}/follow_path').value for m in MODES}

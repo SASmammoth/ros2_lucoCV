@@ -11,7 +11,7 @@ pan (카메라 팬)
   node : 출발할 때만 lane_drive 가 pan_node 를 실행 (끝나면 끔). 그동안 lane_drive 가 camera_pan_joint = 0 발행.
          bringup pan_fixed:=false 필요. 팔이 U2D2 를 쥐고 있으면 arm_release_service / arm_acquire_service 로
          풀고 다시 잡는다 (팀 팔 드라이버에 기능이 생기면). 팔 mock 이면 서비스 없이 됨
-controller : 처음 주행 모드 rpp (기본) / mppi / mppi_lane / mppi_1218. 실행 중엔 luco_monitor 2D DRIVE 로
+controller : 처음 주행 모드 rpp / mppi / mppi_lane (기본) / mppi_1218. 실행 중엔 luco_monitor 2D DRIVE 로
 odom_frame : 격자 / 경로 좌표. lio_world (기본, 비워도) = FAST-LIO 위치 · 회전 (라이다 + IMU) / odom = 휠
 use_lidar : 기본 false (헤드 깊이만). true 면 라이다 점군(/fastlio2/body_cloud_nav)도 (bringup with_nav:=true 필요)
 
@@ -34,7 +34,7 @@ def generate_launch_description():
     is_node = PythonExpression(["'true' if '", pan, "' == 'node' else 'false'"])
     return LaunchDescription([
         DeclareLaunchArgument('pan', default_value='none', description='none / node (위 설명)'),
-        DeclareLaunchArgument('controller', default_value='rpp',
+        DeclareLaunchArgument('controller', default_value='mppi_lane',
                               description='처음 주행 모드: rpp / mppi / mppi_lane / mppi_1218'),
         DeclareLaunchArgument('with_mppi', default_value='true',
                               description='false: MPPI 제어기를 띄우지 않음 (RPP 만)'),

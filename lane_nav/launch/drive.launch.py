@@ -2,8 +2,8 @@
 
     ros2 launch luco_bringup luco.launch.py with_cameras:=false use_mock_arm:=true pan_fixed:=false
     ros2 launch lane_nav lane_nav.launch.py
-    ros2 launch lane_nav drive.launch.py                         # 처음 모드 RPP (기본)
-    ros2 launch lane_nav drive.launch.py controller:=mppi_lane   # 처음 모드 MPPI + 차선 지도
+    ros2 launch lane_nav drive.launch.py                         # 처음 모드 MPPI + 차선 지도 (mppi_lane, 기본)
+    ros2 launch lane_nav drive.launch.py controller:=rpp         # 처음 모드 RPP
     ros2 service call /lane_drive/start std_srvs/srv/Trigger      # 출발 (조이스틱을 손에 쥐고: 스틱이 항상 우선)
     ros2 topic echo /lane_drive/status
     ros2 service call /lane_drive/cancel std_srvs/srv/Trigger     # 정지
@@ -121,7 +121,7 @@ def generate_launch_description():
     share = get_package_share_directory('lane_nav')
     config = os.path.join(share, 'config')
     return LaunchDescription([
-        DeclareLaunchArgument('controller', default_value='rpp',
+        DeclareLaunchArgument('controller', default_value='mppi_lane',
                               description='처음 주행 모드: rpp / mppi / mppi_lane / mppi_1218 '
                                           '(실행 중엔 GUI 로 바꿈)'),
         DeclareLaunchArgument('with_mppi', default_value='true',

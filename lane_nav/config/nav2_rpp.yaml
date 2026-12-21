@@ -1,4 +1,4 @@
-# 차선 주행 Nav2 설정 — RPP (Regulated Pure Pursuit). drive_mode rpp (기본).
+# 차선 주행 Nav2 설정 — RPP (Regulated Pure Pursuit). drive_mode rpp (기본은 mppi_lane, 2026-12-21).
 # (luco3dnav 의 params/nav2.yaml 처럼 Nav2 노드 설정만 한 파일에. lane_drive 노드 설정은 lane_drive.yaml)
 # 짝: nav2_mppi.yaml (/lane_mppi/controller_server). drive.launch.py 가 두 제어기를 같이 띄우고(비활성),
 #     lane_drive 가 출발할 때 drive_mode(rpp / mppi / mppi_lane, GUI 에서 고름)에 맞는 쪽만 활성으로 바꿈.
