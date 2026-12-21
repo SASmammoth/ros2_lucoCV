@@ -2,6 +2,40 @@
 
 YOLO 세그 마스크 + 정렬 깊이 + TF 로 바닥 위 상자의 (x, y, θ)와 꼭짓점 8개를 `base_link` 기준으로 추정.
 
+노드 두 개:
+
+| 노드 | 하는 일 |
+|---|---|
+| `box_detector_node` | YOLO 검출만 (빠름). 카메라마다 결과 구독자가 있을 때만 돎. 상자 찾기(팔 360° 탐색 등)에 그대로 씀 |
+| `box_pose_node` | 위치 추정. 모델을 안 읽고 `box_detector_node` 의 마스크 + 같은 시각의 깊이로 맞춤 |
+
+## 검출 노드 `box_detector_node`
+
+카메라(`cameras`, 기본 `head`, `wrist`)마다:
+
+| 토픽 | 형식 | 뜻 |
+|---|---|---|
+| `/box_detector_node/<cam>/detections` | `std_msgs/String` JSON | 영상마다 (검출이 없어도). 종류, 점수, bbox, 가운데 픽셀, 넓이 |
+| `/box_detector_node/<cam>/mask` | `sensor_msgs/Image` mono8 | 픽셀 값 = `dets[].index` (0 = 없음). 검출이 있을 때만 |
+| `/box_detector_node/<cam>/debug/compressed` | JPEG | 영상 + 검출 그림 (구독자가 있을 때만) |
+
+```json
+{"stamp": 1797839378.25, "sec": 1797839378, "nanosec": 253919145, "frame_id": "wrist_d435_color_optical_frame",
+ "camera": "wrist", "width": 640, "height": 480, "mask": true,
+ "dets": [{"index": 1, "class_id": 1, "class_name": "01_victim_box", "score": 0.96,
+           "bbox": [296, 42, 610, 470], "center": [452.1, 251.3], "area": 108741}]}
+```
+
+- **필요할 때만 검출**: 카메라가 켜져 있고 그 카메라의 위 토픽 중 하나라도 구독자가 있을 때만 컬러를 구독하고
+  YOLO 를 돌림 (`demand_period` 마다 확인). 상자를 찾는 노드가 `/box_detector_node/wrist/detections` 를
+  구독하면 손목만 돌고, `box_pose_node` 가 active 면 헤드·손목 모두 돎. 깊이는 안 씀.
+- 카메라 켜고 끄기: `ros2 service call /box_detector_node/wrist/enable std_srvs/srv/SetBool "{data: false}"`
+  또는 `ros2 param set /box_detector_node wrist_enabled false`
+- `max_rate`: 카메라마다 초당 최대 검출 수 (0 = 영상마다)
+- 라이프사이클 노드, `autostart` 기본 true (configure 에서 모델 로드, 바로 active. 구독자가 없으면 쉼)
+- `box_pose_node` 는 `detector_ns`(기본 `/box_detector_node`) 아래 결과를 구독. 검출 노드가 꺼져 있거나
+  그 카메라가 꺼져 있으면 상자 추정은 `영상·검출 결과 ... 안 들어옴` 으로 실패 (`estimate_top` 은 YOLO 를 안 써서 됨)
+
 ## 빌드 (미니PC)
 
 ```bash
@@ -12,6 +46,7 @@ cd ~/luco_ws && colcon build --symlink-install --packages-up-to box_pose
 
 openvino 는 venv 에 설치: `python3 -m venv --system-site-packages ~/venvs/vision` 후
 `~/venvs/vision/bin/pip install openvino`. 모델은 `~/luco_ws/model/box_openvino_model`.
+openvino 는 `box_detector_node` 만 씀.
 
 ## 실행
 
@@ -81,25 +116,24 @@ ros2 run lane_nav check_camera_pose     # 재고 저장 → box_pose 는 다음 
 | 상태 | 하는 일 | 서비스 응답 |
 |---|---|---|
 | unconfigured | 파라미터만 선언 | `success=false` (`비활성 (unconfigured)`) |
-| inactive | 모델 로드됨, 카메라·TF 구독 안 함 (CPU 쉼) | `success=false` (`비활성 (inactive)`) |
-| active | 카메라·TF 구독, `auto_period` 타이머로 추정 | 정상 동작 |
+| inactive | 상자 치수 읽음, 카메라·TF·검출 결과 구독 안 함 (CPU 쉼) | `success=false` (`비활성 (inactive)`) |
+| active | 카메라·TF·검출 결과 구독 (→ 검출 노드가 검출 시작), `auto_period` 타이머로 추정 | 정상 동작 |
 
 | 전환 | 하는 일 |
 |---|---|
-| `configure` | 파라미터 다시 읽기, 상자 치수 확인, 모델 로드 (수 초). 실패하면 unconfigured 로 남음 |
+| `configure` | 파라미터 다시 읽기, 상자 치수 확인. 실패하면 unconfigured 로 남음 |
 | `activate` | 카메라·TF 구독 시작, 이전 결과 버림 |
 | `deactivate` | 구독 끊음. 진행 중인 추정은 실패로 끝남 |
-| `cleanup` | 모델·발행자 해제 (파라미터를 바꾼 뒤 다시 `configure` 하면 반영) |
+| `cleanup` | 발행자 해제 (파라미터를 바꾼 뒤 다시 `configure` 하면 반영) |
 
 - 파라미터 `autostart`: `false` 면 unconfigured 로 대기 (bringup), `true`(단독 launch 기본)면
   뜨자마자 configure → activate.
 - 서비스(`~/get_pose`, `~/estimate`)는 상태와 상관없이 항상 있어서 부르는 쪽이 멈추지 않음.
-- configure 는 모델 로드로 몇 초 걸림. 상자 단계 직전에 바로 쓰려면 미리 configure 해 두고
-  단계 시작에 activate, 끝에 deactivate.
+- 모델은 검출 노드가 미리 읽어 두므로 configure 는 바로 끝남. 단계 시작에 activate, 끝에 deactivate.
 
 ```bash
 ros2 lifecycle get /box_pose_node              # unconfigured (bringup 직후)
-ros2 lifecycle set /box_pose_node configure    # 모델 로드 → inactive
+ros2 lifecycle set /box_pose_node configure    # → inactive
 ros2 lifecycle set /box_pose_node activate     # 상자 단계 시작 → active
 ros2 lifecycle set /box_pose_node deactivate   # 상자 단계 끝 → inactive
 ```
@@ -112,10 +146,11 @@ ros2 lifecycle set /box_pose_node deactivate   # 상자 단계 끝 → inactive
 
 팀 `luco_bringup` 에 `with_box` 를 넣는 패치: `ros2_lucoCV/docs/patches/with_box.patch`
 (`pan_fixed.patch`, `with_lane.patch` 적용 뒤). bringup 이 `box_pose_node` 를 unconfigured 로 띄움.
+2026-12-21: 검출 노드 분리로 `box_detector_node` 도 같이 띄워야 함 (`box_pose_node` 바로 앞에 같은 조건으로).
 
 | bringup 인자 | 기본 | 뜻 |
 |---|---|---|
-| `with_box` | true | `box_pose_node` 를 unconfigured 로 실행 |
+| `with_box` | true | `box_detector_node`(바로 active, 구독자 없으면 쉼) + `box_pose_node`(unconfigured) 실행 |
 | `box_auto_period` | 3.0 | active 일 때 자동 추정 주기 (초). 0 이면 `get_pose` 의 `refresh` 로만 |
 
 - 카메라는 `with_lane` 이 띄우는 헤드 D435 (`/head/camera/...`, 정렬 깊이 포함)를 구독.

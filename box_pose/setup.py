@@ -16,5 +16,6 @@ setup(
     maintainer_email='hi-mammoth@naver.com',
     description='상자 자세 추정',
     license='TODO: License declaration',
-    entry_points={'console_scripts': ['box_pose_node = box_pose.node:main']},
+    entry_points={'console_scripts': ['box_pose_node = box_pose.node:main',
+                                      'box_detector_node = box_pose.detector_node:main']},
 )

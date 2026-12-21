@@ -1,8 +1,23 @@
-/box_pose_node:
+# YOLO 검출 (box_detector_node). 카메라마다 결과 구독자가 있을 때만 돎 (detector_node.py)
+/box_detector_node:
   ros__parameters:
     # model_dir: 생략하면 ~/luco_ws/model/box_openvino_model (LUCO_MODEL_DIR)
     device: "AUTO"
     conf: 0.5
+    cameras: ["head", "wrist"]      # 이름은 box_pose_node 의 cameras 와 같아야 함
+    head_color_topic: "/head/camera/color/image_raw"
+    wrist_color_topic: "/camera/camera/color/image_raw"
+    head_enabled: true              # 끄기: ros2 param set ... 또는 ~/head/enable (SetBool)
+    wrist_enabled: true
+    max_rate: 0.0                   # 카메라마다 초당 최대 검출 수. 0 = 영상마다
+    demand_period: 0.5              # 구독자 확인 주기 (초)
+    qos_reliable: true
+    autostart: true
+
+# 상자 위치 추정 (box_pose_node). 검출은 위 box_detector_node 결과를 씀
+/box_pose_node:
+  ros__parameters:
+    detector_ns: "/box_detector_node"
     # 깊이 카메라. 카메라마다 따로 추정하고 상자 종류마다 하나만. 순서 = 우선순위:
     # 헤드가 ok 로 찾으면 헤드 결과, 헤드에서 못 찾을 때만 손목 결과 (헤드가 더 정확함).
     # 헤드 결과는 손목 추정의 추가 시작점으로도 씀
