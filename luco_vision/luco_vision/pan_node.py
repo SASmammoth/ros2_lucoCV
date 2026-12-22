@@ -4,7 +4,15 @@
 - 목표: target_topic (std_msgs/Float64, rad, URDF camera_pan_joint 기준: 위에서 볼 때 반시계 방향 +)
   (2026-12-18 팔 담당이 URDF 축을 0 0 -1 → 0 0 1 로 바꿈: 모터와 같은 부호. 그래서 direction 기본 +1)
 - 기계 제한 ±45° (가운데 기준). limit_deg − margin_deg 안으로 자름.
-- 목표가 target_timeout 초 동안 안 오면 가운데(0)로 돌아감.
+- 목표가 target_timeout 초 동안 안 오면 가운데(0)로 돌아감 (조이스틱으로 돌려 둔 각도가 있으면 그 각도 유지).
+
+조이스틱 (joy_topic, luco_joy 의 joy_node 원시 번호, DualSense). 주행 모드(/teleop_mode 가 arm 이 아님)에서만
+  L1 누른 채 왼쪽 스틱 좌/우 : 그쪽으로 회전 (기운 만큼 joy_speed_deg 까지). 놓으면 그 각도 유지
+  △                       : 가운데(0)로
+  (왼쪽 스틱 좌우를 쓰는 이유: 오른쪽 스틱 좌우는 로봇 회전. joy_axis 로 바꿀 수 있음)
+  차선 주행 중(/lane/state 가 RUN / FINISH / STOP 이고 목표가 오는 중)에는 무시.
+  자동 목표가 끊겼다가 새로 오기 시작하면(차선 주행, 카메라 보정) 조이스틱 각도를 버리고 자동 목표를 따름.
+  joy_topic 을 '' 로 두면 끔.
 
 backend (모터를 어떻게 움직이나)
   dxl        : U2D2 를 직접 열어 모터(ID 0)를 돌리고, 실제 각도를 joint_states 로 발행
@@ -36,8 +44,9 @@ import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.signals import SignalHandlerOptions
 from rclpy.node import Node
-from sensor_msgs.msg import JointState
-from std_msgs.msg import Float64, Float64MultiArray
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import JointState, Joy
+from std_msgs.msg import Float64, Float64MultiArray, String
 
 
 # pan_state_node 와 같은 값 (그 모듈은 dynamixel_sdk 를 바로 import 해서 mock 시험이 안 되므로 따로 둠)
@@ -53,6 +62,7 @@ ADDR_PRESENT_POSITION = 132
 RPM_PER_UNIT = 0.229                    # 프로파일 속도 단위
 FALLBACK_FRAME_ID = 'pan_node_fallback'  # controller 와치독이 대신 낸 joint_states 표시
 TICKS = 4096
+LANE_BUSY = ('RUN', 'FINISH', 'STOP')   # lane_path_node 가 팬을 쓰는 상태 (/lane/state 첫 단어)
 
 
 def tick_to_rad(tick, zero_tick, direction):
@@ -184,11 +194,87 @@ class PanNode(Node):
         if self.cmd_pub is not None and self.fallback_timeout > 0:
             self.create_subscription(JointState, 'joint_states', self.on_joint_states, 10)
         self.create_subscription(Float64, target_topic, self.on_target, 10)
+        self.setup_joy()
         self.create_timer(1.0 / rate, self.tick)
         out = command_topic if self.cmd_pub else f'모터 ({self.backend}), 최대 {self.max_speed:.0f}°/s'
         self.get_logger().info(
             f'{self.joint}: 목표 {target_topic} → {out}, 범위 ±{math.degrees(self.hi):.0f}°, '
             f'zero_tick={self.zero_tick}')
+
+    def setup_joy(self):
+        """조이스틱 수동 팬 (위 설명)."""
+        p = self.declare_parameter
+        joy_topic = p('joy_topic', '/joy_orig').value
+        self.joy_enable_button = p('joy_enable_button', 4).value    # L1
+        self.joy_center_button = p('joy_center_button', 2).value    # △
+        self.joy_axis = p('joy_axis', 0).value                      # 왼쪽 스틱 좌우 (왼쪽 +1 = 반시계 +)
+        self.joy_sign = p('joy_sign', 1.0).value                    # 반대로 돌면 -1.0
+        self.joy_speed = math.radians(p('joy_speed_deg', 40.0).value)   # 스틱 끝까지 밀었을 때 (deg/s)
+        self.joy_deadzone = p('joy_deadzone', 0.15).value
+        self.joy_timeout = p('joy_timeout', 0.3).value              # 입력이 이만큼 끊기면 회전 멈춤
+        self.manual = None              # 조이스틱으로 정한 각도 (None = 자동 목표를 따름)
+        self.joy_rate = 0.0             # 지금 돌리는 속도 (rad/s)
+        self.joy_t = 0.0
+        self.center_prev = True         # 처음부터 눌려 있던 것은 누른 것으로 안 봄
+        self.teleop_mode = 'drive'
+        self.lane_state = ''
+        self.tick_t = time.monotonic()
+        if not joy_topic:
+            return
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.create_subscription(
+            Joy, joy_topic, self.on_joy,
+            QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT))
+        self.create_subscription(
+            String, p('mode_topic', '/teleop_mode').value, self.on_mode, latched)
+        self.create_subscription(
+            String, p('lane_state_topic', '/lane/state').value, self.on_lane_state, latched)
+
+    def auto_fresh(self, now):
+        return now - self.target_t < self.target_timeout
+
+    def lane_busy(self, now):
+        """차선 주행이 팬을 쓰는 중 (목표도 오고 있을 때만: 노드가 죽어 남은 상태에 막히지 않게)."""
+        return self.lane_state in LANE_BUSY and self.auto_fresh(now)
+
+    def on_mode(self, msg):
+        self.teleop_mode = msg.data
+        self.joy_rate = 0.0
+
+    def on_lane_state(self, msg):
+        self.lane_state = msg.data.split(' ', 1)[0]
+
+    def on_joy(self, msg):
+        def button(i):
+            return 0 <= i < len(msg.buttons) and msg.buttons[i] == 1
+        now = time.monotonic()
+        center = button(self.joy_center_button)
+        pressed, self.center_prev = center and not self.center_prev, center
+        self.joy_t, self.joy_rate = now, 0.0
+        if self.teleop_mode == 'arm' or self.lane_busy(now):
+            return                      # 팔 모드의 △ / L1 은 팔 텔레옵 것
+        if pressed:
+            self.manual = 0.0
+        if button(self.joy_enable_button) and 0 <= self.joy_axis < len(msg.axes):
+            a = msg.axes[self.joy_axis]
+            if math.isfinite(a) and abs(a) > self.joy_deadzone:
+                # 데드존 바로 밖에서 0 부터 시작
+                a = math.copysign((abs(a) - self.joy_deadzone) / (1.0 - self.joy_deadzone), a)
+                self.joy_rate = self.joy_sign * a * self.joy_speed
+
+    def goal(self, now):
+        """이번 주기에 보낼 각도: 차선 주행 > 조이스틱 > 자동 목표 > 가운데."""
+        dt = min(now - self.tick_t, 0.1)
+        self.tick_t = now
+        if self.lane_busy(now):
+            self.manual = None
+        elif self.joy_rate and now - self.joy_t < self.joy_timeout:
+            if self.manual is None:     # 지금 각도에서 시작 (튀지 않게)
+                self.manual = self.sent if self.sent is not None else 0.0
+            self.manual = min(max(self.manual + self.joy_rate * dt, self.lo), self.hi)
+        if self.manual is not None:
+            return self.manual
+        return self.target if self.auto_fresh(now) else 0.0
 
     def setup_motor(self):
         m = self.motor
@@ -213,8 +299,11 @@ class PanNode(Node):
 
     def on_target(self, msg):
         if math.isfinite(msg.data):
+            now = time.monotonic()
+            if not self.auto_fresh(now):
+                self.manual = None      # 자동 목표가 새로 시작됨 (차선 주행, 카메라 보정)
             self.target = min(max(msg.data, self.lo), self.hi)
-            self.target_t = time.monotonic()
+            self.target_t = now
 
     def on_joint_states(self, msg):
         """controller 와치독: broadcaster 가 낸 camera_pan_joint 각도와 시각을 기억 (자기가 낸 것은 무시)."""
@@ -249,7 +338,7 @@ class PanNode(Node):
 
     def tick(self):
         now = time.monotonic()
-        goal = self.target if now - self.target_t < self.target_timeout else 0.0
+        goal = self.goal(now)
         if self.cmd_pub is not None:
             # controller: 명령만 보냄. 실제 각도(joint_states)는 joint_state_broadcaster 가 냄
             if (self.sent is None or abs(goal - self.sent) > self.deadband
