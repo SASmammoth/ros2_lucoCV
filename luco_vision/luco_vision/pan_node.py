@@ -7,8 +7,8 @@
 - 목표가 target_timeout 초 동안 안 오면 가운데(0)로 돌아감 (조이스틱으로 돌려 둔 각도가 있으면 그 각도 유지).
 
 조이스틱 (joy_topic, luco_joy 의 joy_node 원시 번호, DualSense). 주행 모드(/teleop_mode 가 arm 이 아님)에서만
-  L1 누른 채 십자키 좌/우 : 그쪽으로 회전 (joy_speed_deg). 놓으면 그 각도 유지
-  △                     : 가운데(0)로
+  십자키 좌/우 : 누르는 동안 그쪽으로 회전 (joy_speed_deg). 놓으면 그 각도 유지
+  △           : 가운데(0)로
   (십자키는 주행에 안 쓰여서 판을 돌려도 로봇이 안 움직임. 축은 joy_axis 로 바꿀 수 있음)
   차선 주행 중(/lane/state 가 RUN / FINISH / STOP 이고 목표가 오는 중)에는 무시.
   자동 목표가 끊겼다가 새로 오기 시작하면(차선 주행, 카메라 보정) 조이스틱 각도를 버리고 자동 목표를 따름.
@@ -205,7 +205,7 @@ class PanNode(Node):
         """조이스틱 수동 팬 (위 설명)."""
         p = self.declare_parameter
         joy_topic = p('joy_topic', '/joy_orig').value
-        self.joy_enable_button = p('joy_enable_button', 4).value    # L1
+        self.joy_enable_button = p('joy_enable_button', -1).value   # 같이 눌러야 하는 버튼 (4 = L1), -1 = 없음
         self.joy_center_button = p('joy_center_button', 2).value    # △
         self.joy_axis = p('joy_axis', 6).value                      # 십자키 좌우 (왼쪽 +1 = 반시계 +)
         self.joy_sign = p('joy_sign', 1.0).value                    # 반대로 돌면 -1.0
@@ -252,10 +252,11 @@ class PanNode(Node):
         pressed, self.center_prev = center and not self.center_prev, center
         self.joy_t, self.joy_rate = now, 0.0
         if self.teleop_mode == 'arm' or self.lane_busy(now):
-            return                      # 팔 모드의 △ / L1 은 팔 텔레옵 것
+            return                      # 팔 모드의 △ / 십자키는 팔 텔레옵 것
         if pressed:
             self.manual = 0.0
-        if button(self.joy_enable_button) and 0 <= self.joy_axis < len(msg.axes):
+        enabled = self.joy_enable_button < 0 or button(self.joy_enable_button)
+        if enabled and 0 <= self.joy_axis < len(msg.axes):
             a = msg.axes[self.joy_axis]
             if math.isfinite(a) and abs(a) > self.joy_deadzone:
                 # 데드존 바로 밖에서 0 부터 시작
