@@ -17,7 +17,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 
-U2D2 = '/dev/serial/by-id/usb-FTDI_USB__-__Serial_Converter_FT2N06S5-if00-port0'
+U2D2 = '/dev/mani_luco'  # udev 링크 (99-usb-mani-luco.rules). U2D2 를 교체하면 규칙의 시리얼만 바꿈
 ADDR_PRESENT_POSITION = 132  # MX(2.0), 4 byte
 
 

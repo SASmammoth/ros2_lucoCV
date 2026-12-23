@@ -50,7 +50,7 @@ from std_msgs.msg import Float64, Float64MultiArray, String
 
 
 # pan_state_node 와 같은 값 (그 모듈은 dynamixel_sdk 를 바로 import 해서 mock 시험이 안 되므로 따로 둠)
-U2D2 = '/dev/serial/by-id/usb-FTDI_USB__-__Serial_Converter_FT2N06S5-if00-port0'
+U2D2 = '/dev/mani_luco'  # udev 링크 (99-usb-mani-luco.rules). U2D2 를 교체하면 규칙의 시리얼만 바꿈
 ADDR_OPERATING_MODE = 11
 ADDR_MAX_POSITION = 48
 ADDR_MIN_POSITION = 52
