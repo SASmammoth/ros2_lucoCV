@@ -73,6 +73,7 @@ from .estimator import (Box, CloudParams, estimate_frame, merge_cameras, merge_f
                         seeds_from, select_boxes)
 from .interface import box_to_msg
 from .images import color_to_bgr, depth_to_array, draw_dets, mono8_to_array, to_jpeg_msg
+from .lifecycle_guard import guard_change_state
 from .top_view import approach_hit, draw_top, estimate_top, gripper_offset, top_spec, TopParams
 
 
@@ -147,6 +148,7 @@ class BoxPoseNode(Node):
 
     def __init__(self):
         super().__init__('box_pose_node')
+        guard_change_state(self)            # 잘못된 전환 요청에 죽지 않게
         self.read_params()                  # 선언 (값은 on_configure 에서 다시 읽음)
         autostart = self.declare_parameter('autostart', True).value
 

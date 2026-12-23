@@ -34,6 +34,7 @@ from std_srvs.srv import SetBool
 from .detections import encode
 from .detector import Detector
 from .images import color_to_bgr, draw_dets, to_jpeg_msg
+from .lifecycle_guard import guard_change_state
 
 
 class Cam:
@@ -59,6 +60,7 @@ class BoxDetectorNode(Node):
 
     def __init__(self):
         super().__init__('box_detector_node')
+        guard_change_state(self)            # 잘못된 전환 요청에 죽지 않게
         self.read_params()
         autostart = self.declare_parameter('autostart', True).value
         self.detector = None
