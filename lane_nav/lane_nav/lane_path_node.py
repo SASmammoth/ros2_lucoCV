@@ -65,7 +65,7 @@ class LanePathNode(Node):
             footprint=self.fp)
         self.path_rate = p('path_rate', 5.0).value
         self.leak_frames = p('leak_frames', 5).value
-        self.min_path_len = p('min_path_len', 0.4).value
+        self.min_path_len = p('min_path_len', 0.3).value
         self.short_path_time = p('short_path_time', 1.0).value
         self.sensor_timeout = p('sensor_timeout', 0.5).value
         self.recover_frames = p('recover_frames', 10).value

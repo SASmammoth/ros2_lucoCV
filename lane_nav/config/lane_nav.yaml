@@ -129,7 +129,7 @@ lane_path_node:
     relax_target: 0.04
     path_rate: 5.0
     leak_frames: 5
-    min_path_len: 0.4
+    min_path_len: 0.3              # 이보다 짧은 경로가 short_path_time 이어지면 STOP. 12-23 0.4 -> 0.3 (직각 코너 0.32~0.35 m 에서 멈춤)
     short_path_time: 1.0
     sensor_timeout: 0.5
     recover_frames: 10
