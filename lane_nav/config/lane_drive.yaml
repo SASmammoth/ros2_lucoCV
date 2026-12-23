@@ -24,7 +24,21 @@
     path_timeout: 1.0
     hold_timeout: 15.0
     retry_delay: 1.0
-    clear_time: 3.0                   # 제어기 중단(장애물 등)이 이만큼 없으면 막힘 풀림. 막힘이 hold_timeout 넘으면 실패
+    # 막힘 풀림 = 제어기 중단이 clear_time 동안 없고, 막힌 자리에서 clear_dist 또는 clear_yaw_deg 넘게 움직임.
+    # (12-23: 시간만 보면 제자리에 낀 채로 풀려 막힘 시간이 처음부터). 막힘이 hold_timeout 넘으면 실패
+    clear_time: 3.0
+    clear_dist: 0.05
+    clear_yaw_deg: 10.0
+    # RPP 모드 회전 감속 (12-23): /lane/path 가 꺾인 양(deg)이 from 이하면 100 %, full 이상이면 min_pct %
+    # (desired_linear_vel 0.4 의 50 % = 0.2 m/s. drive_guard 가 0.17 아래는 올리므로 더 낮춰도 효과 적음).
+    # 줄이는 건 바로, 올리는 건 hold 초 뒤 rise_pct %/s. MPPI 모드와 끼임 복구 RPP 에는 안 씀
+    turn_slow: true
+    turn_slow_from_deg: 15.0
+    turn_slow_full_deg: 40.0
+    turn_slow_min_pct: 50.0
+    turn_slow_hold: 1.0
+    turn_slow_rise_pct: 50.0
+    speed_limit_topic: /lane/speed_limit    # RPP controller_server 가 받음 (nav2_msgs/SpeedLimit)
     # 이 중단 코드면 lane_path_node ~/scan 으로 카메라를 좌우 끝까지 훑음 (막힐 때마다 rescan_max 번, 한 번 rescan_wait 초).
     # 훑는 동안에도 retry_delay 뒤 목표를 다시 보내 제어기가 계속 시도 (12-21). 이 막힘은 rescan_hold_timeout 넘으면 실패
     # 104 = controller patience exceeded (MPPI 가 갈 궤적을 못 찾음, 차선 지도 모드 빠듯한 구간)

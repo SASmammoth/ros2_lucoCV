@@ -28,7 +28,7 @@
       DONE              → 목표 취소, succeeded. reset_on_finish 면 lane_path_node 정지(IDLE)
                           + lane_grid_node 격자 초기화 (벽 / 본 칸 / 출발 벽 / 노란 선): 다음 출발은 처음부터
     제어기가 목표를 거부/중단하면(충돌 예상, 진행 없음) retry_delay 뒤 다시. 다시 보낸 뒤 clear_time 동안 중단이
-    없으면 막힘이 풀린 것으로 봄 (기다리는 시간은 세지 않음).
+    없고, 막힌 자리에서 clear_dist / clear_yaw_deg 넘게 움직였으면 막힘이 풀린 것으로 봄 (기다리는 시간은 세지 않음).
     중단 코드가 rescan_codes(기본 104 = 제어기가 갈 궤적을 못 찾음, MPPI 차선 지도 빠듯한 구간)면 lane_path_node ~/scan
     으로 카메라를 좌우 끝까지 훑게 함 (격자가 옆 / 코너 출구를 다시 봄). 훑는 동안에도 retry_delay 뒤 목표를 다시
     보내 제어기가 계속 시도함 (MPPI 는 매번 궤적을 새로 뽑아서 계속 시도하면 결국 지나가는 경우가 많음, 실차 12-21).
@@ -78,6 +78,7 @@ import time
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import TwistStamped
 from nav2_msgs.action import FollowPath
+from nav2_msgs.msg import SpeedLimit
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from rcl_interfaces.msg import SetParametersResult
 import rclpy
@@ -90,6 +91,7 @@ from sensor_msgs.msg import JointState
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
+from .core.turn import TurnSpeed
 from .lifecycle_group import LifecycleGroup
 
 IDLE, PREPARE, STARTING, RUNNING, CLEANUP = 'IDLE', 'PREPARE', 'STARTING', 'RUNNING', 'CLEANUP'
@@ -131,7 +133,15 @@ class LaneDrive(Node):
         self.path_timeout = p('path_timeout', 1.0).value        # 경로가 이만큼 안 오면 정지
         self.hold_timeout = p('hold_timeout', 15.0).value       # lane STOP 이 이만큼 이어지면 실패
         self.retry_delay = p('retry_delay', 1.0).value
-        self.clear_time = p('clear_time', 3.0).value         # 이만큼 중단이 없으면 막힘 풀림
+        self.clear_time = p('clear_time', 3.0).value         # 이만큼 중단이 없고
+        self.clear_dist = p('clear_dist', 0.05).value        # 막힌 자리에서 이만큼(m) 또는
+        self.clear_yaw = math.radians(p('clear_yaw_deg', 10.0).value)   # 이만큼 돌았으면 막힘 풀림
+        # RPP 회전 감속: 경로가 꺾인 양 -> 속도 비율(%) 을 RPP 제어기 speed_limit 토픽으로 (core/turn.py)
+        self.turn_slow = p('turn_slow', True).value
+        self.turn = TurnSpeed(p('turn_slow_from_deg', 15.0).value, p('turn_slow_full_deg', 40.0).value,
+                              p('turn_slow_min_pct', 50.0).value, p('turn_slow_hold', 1.0).value,
+                              p('turn_slow_rise_pct', 50.0).value)
+        speed_topic = p('speed_limit_topic', '/lane/speed_limit').value
         # 이 중단 코드면 카메라로 다시 보고 재시도 (위 docstring). 104 = controller patience exceeded
         self.rescan_codes = list(p('rescan_codes', [104]).value)
         self.rescan_max = p('rescan_max', 2).value
@@ -196,6 +206,7 @@ class LaneDrive(Node):
         self.scan_until = 0.0           # 훑는 중이면 끝 시각
         self.create_subscription(Odometry, odom_topic, self.on_odom, 10)
         self.odom_pose = None           # 마지막 odom (x, y, yaw) base_footprint
+        self.speed_pub = self.create_publisher(SpeedLimit, speed_topic, 10)
         self.crumbs = []                # 지나온 차로 중심선 점 [(x, y, yaw_base)], odom
         self.backup_pub = self.create_publisher(TwistStamped, backup_topic, 10)
         self.backup = None              # 후진 중: (시작 (x, y), 시작 시각, 따라갈 점 [(x, y)])
@@ -232,6 +243,7 @@ class LaneDrive(Node):
         self.hold_since = None
         self.aborts = 0
         self.block_since = None         # 제어기 중단이 이어진 시작 시각
+        self.block_pose = None          # 그때 자리 (odom x, y, yaw)
         self.last_abort = -1e9
         self.retry_at = 0.0
         self.start_t = 0.0
@@ -304,6 +316,20 @@ class LaneDrive(Node):
         self.path_t = self.now()
         if self.mode == RUNNING and self.backup is None:
             self.add_crumb(msg)
+        self.update_speed(msg)
+
+    def update_speed(self, msg):
+        """RPP 모드 주행 중이면 경로 회전량에 맞춰 감속. 그 밖(MPPI, 끼임 복구 RPP 2 초)은 100 %."""
+        if self.mode != RUNNING:
+            self.turn.reset()
+            return
+        if self.turn_slow and self.run_mode == 'rpp':
+            pct = self.turn.update([(q.pose.position.x, q.pose.position.y) for q in msg.poses],
+                                   self.now())
+        else:
+            self.turn.reset()
+            pct = 100.0
+        self.speed_pub.publish(SpeedLimit(percentage=True, speed_limit=pct))
 
     def on_odom(self, msg):
         q = msg.pose.pose.orientation
@@ -490,11 +516,16 @@ class LaneDrive(Node):
             else:
                 self.status(f'stopped: {why}'[:120])
             return
+        if self.hold_since is not None and self.block_since is not None:
+            self.block_since += t - self.hold_since     # lane STOP 으로 서 있던 시간은 막힘에 안 셈
         self.hold_since = None
         # 다시 보낸 뒤 clear_time 동안 중단이 없으면 막힘 풀림 (기다리는 시간은 세지 않음: 예전엔 훑기 대기
-        # 4.5 초가 clear_time 3 초보다 길어 매번 풀려서, 훑기 횟수 / 실패 시간이 계속 처음부터였음)
+        # 4.5 초가 clear_time 3 초보다 길어 매번 풀려서, 훑기 횟수 / 실패 시간이 계속 처음부터였음).
+        # 시간만 보면 제자리에 낀 채 중단이 조금 늦게 와도 풀림 (12-23 bag: 0.3 cm 움직이고 두 번 풀려
+        # RPP 로 넘기는 게 약 57 초 늦음) -> 실제로 움직였는지도 봄
         resumed = max(self.last_abort, self.retry_at)
-        if self.block_since is not None and t - resumed > self.clear_time:
+        if self.block_since is not None and t - resumed > self.clear_time \
+                and self.moved_since_block():
             self.block_since, self.aborts, self.rescans = None, 0, 0
         if t < self.retry_at:
             return
@@ -662,12 +693,21 @@ class LaneDrive(Node):
             msg = getattr(res, 'error_msg', '') or f'error_code {code if code is not None else "?"}'
             self.on_abort(f'제어기 중단: {msg}', code)
 
+    def moved_since_block(self):
+        """막힌 자리에서 clear_dist / clear_yaw 넘게 움직였는지. odom 이 없으면 True (시간만 봄)."""
+        if self.odom_pose is None or self.block_pose is None:
+            return True
+        (x, y, a), (x0, y0, a0) = self.odom_pose, self.block_pose
+        turned = abs(math.atan2(math.sin(a - a0), math.cos(a - a0)))
+        return math.hypot(x - x0, y - y0) > self.clear_dist or turned > self.clear_yaw
+
     def on_abort(self, why, code=None):
         self.goal = None
         t = self.now()
         self.aborts += 1
         self.last_abort = t
-        self.block_since = self.block_since or t
+        if self.block_since is None:
+            self.block_since, self.block_pose = t, self.odom_pose
         blocked = t - self.block_since
         self.get_logger().warn(f'{why} ({self.aborts}번째, {blocked:.0f}초째 막힘)')
         stuck = code in self.rescan_codes
@@ -805,6 +845,7 @@ class LaneDrive(Node):
         if self.backup is not None:
             self.backup = None
             self.publish_backup(0.0, 0.0)
+            self.block_pose = self.odom_pose    # 후진한 거리는 풀린 것으로 안 봄
 
     def publish_backup(self, vx, wz):
         m = TwistStamped()
