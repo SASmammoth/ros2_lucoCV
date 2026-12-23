@@ -137,6 +137,7 @@ lane_path_node:
     finish_tol: 0.05               # 남은 경로가 이보다 짧으면 도착 (DONE)
     # 카메라 pan (pan_node 가 /lane/pan_target 을 받음). 기계 제한 ±45° → 여유 두고 ±43°
     pan_enable: true
+    pan_hz: 30.0                   # 팬 목표 계산 / 발행 주기 (경로는 path_rate 그대로). 5 Hz 계단이면 팬이 더 늦음
     pan_look: 1.0
     pan_limit_deg: 43.0
     pan_sign: 1.0                  # camera_pan_joint 는 위에서 볼 때 반시계 방향 + (2026-12-18 URDF 축 0 0 1, 예전 -1)

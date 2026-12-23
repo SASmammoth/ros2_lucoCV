@@ -21,7 +21,7 @@
   pan 관절 각도는 `pan_node`(또는 `pan_state_node`, luco_vision)가 발행해야 TF 가 이어진다.
 - 외형: 대회 기준 "바퀴가 선에 닿으면" → 바퀴 외형 0.584 x 0.424 m (`core/footprint.py`).
 - 카메라 pan: 기계 제한 가운데 기준 ±45° → `pan_node` 는 ±43° 로 자름. `lane_path_node` 가 경로 1 m 앞 점 쪽을
-  `/lane/pan_target` 으로 보냄 (135° 코너에서 다음 차로를 보려면 필요, sim_track). U2D2 는 한 프로그램만 쓸 수 있음.
+  `/lane/pan_target` 으로 30 Hz (`pan_hz`, 경로는 5 Hz 그대로) 로 보냄 (135° 코너에서 다음 차로를 보려면 필요, sim_track). U2D2 는 한 프로그램만 쓸 수 있음.
 
 ## 2단계 실행 (로봇 PC 명령은 직접 실행)
 

@@ -73,6 +73,9 @@ class LanePathNode(Node):
         self.finish_tol = p('finish_tol', 0.05).value       # 남은 경로가 이보다 짧으면 도착 (DONE)
         # 카메라 pan: 경로를 따라 pan_look 앞 점을 본다 (sim_track 에서 135° 코너 통과에 필요)
         self.pan_enable = p('pan_enable', True).value
+        # 팬 목표만 경로(path_rate)보다 자주 계산 / 발행. 5 Hz 계단 목표는 모터가 돌다 멈추다 해서
+        # 약 0.46 초 늦었음 (2026-12-22 bag). 사이 주기는 마지막 경로 + 지금 자세로 계산
+        self.pan_hz = p('pan_hz', 30.0).value
         self.pan_look = p('pan_look', 1.0).value
         self.pan_limit = math.radians(p('pan_limit_deg', 43.0).value)
         self.pan_sign = p('pan_sign', 1.0).value           # URDF camera_pan_joint: 위에서 반시계 방향 +
@@ -101,6 +104,7 @@ class LanePathNode(Node):
         self.path_len = 0.0
         self.pan_hold = 0.0             # 마지막으로 좋은 경로에서 정한 팬 목표 (STOP 중에도 유지)
         self.pan_cmd = 0.0              # 속도 제한을 건 실제 발행 값
+        self.pan_t = 0.0                # 마지막으로 팬 목표를 낸 시각 (monotonic)
         self.stop_since = None          # STOP 에 들어간 시각 (팬 훑기)
         self.scan_dir = 0.0             # 훑는 방향 (+1 / -1, 0 = 안 훑는 중)
         self.scan_until = 0.0           # ~/scan 으로 훑는 끝 시각 (monotonic)
@@ -137,7 +141,8 @@ class LanePathNode(Node):
                 self.create_subscription(OccupancyGrid, '/lane_grid', self.on_grid, self.latched),
                 self.create_subscription(OccupancyGrid, '/lane/known', self.on_known, self.latched),
                 self.create_subscription(PoseStamped, '/lane/finish', self.on_finish, 1),
-                self.create_timer(1.0 / self.path_rate, self.tick)]
+                self.create_timer(1.0 / self.path_rate, self.tick),
+                self.create_timer(1.0 / self.pan_hz, self.pan_tick)]
         self.get_logger().info('활성: 격자 / TF 구독')
         return TransitionCallbackReturn.SUCCESS
 
@@ -275,14 +280,12 @@ class LanePathNode(Node):
         if self.state in (IDLE, DONE):
             self.path = None
             self.publish_path(None)         # 빈 경로: rviz 등에 지난 경로가 남지 않게
-            self.publish_pan(None)
             self.publish_state(self.reason)
             return
         # 아래에서 일찍 끝나는 경우도 /lane/state 를 냄. 안 내면 토픽에 지난 값(IDLE 등)이 남아
         # lane_drive 가 진짜 이유 대신 'RUN 이 안 됨 (IDLE)' 로 실패함 (2026-12-16: pan TF 가 끊겨 격자가 안 옴)
         if time.monotonic() - self.grid_t > self.sensor_timeout:
             self.stop('격자(/lane_grid)가 안 옴 (lane_grid_node 로그: 영상 / 카메라 TF 확인)')
-            self.publish_pan(None)
             self.publish_state(self.reason)
             return
         try:
@@ -309,7 +312,6 @@ class LanePathNode(Node):
             self.set_state(DONE, '노란 선 너머 도착')
             self.path = None
             self.publish_path(pose)
-            self.publish_pan(None)
             self.publish_state(self.reason)
             return
         ok = True
@@ -334,10 +336,19 @@ class LanePathNode(Node):
             if self.good_n >= self.recover_frames:
                 self.set_state(FINISH if self.finish else RUN, f'정상 {self.good_n}회 → 복귀')
         self.publish_path(pose)
-        self.publish_pan(pose)
         clr = f'{r.min_clear * 100:.1f}cm' if math.isfinite(r.min_clear) else '-'
         self.publish_state(f'{self.reason} | len {plen:.2f} m clr {clr} maxD {r.max_d:.2f} '
                            f'{r.reason} {ms:.0f} ms')
+
+    def pan_tick(self):
+        """팬 목표만 따로 pan_hz 로 (경로 계산은 path_rate 그대로)."""
+        pose = None
+        if self.pan_enable and self.state in (RUN, FINISH):
+            try:
+                pose = self.robot_pose()
+            except TransformException:
+                pass                        # 목표 유지 (STOP 처리는 tick 이 함)
+        self.publish_pan(pose)
 
     def stop(self, reason):
         self.good_n = 0
@@ -383,6 +394,7 @@ class LanePathNode(Node):
             self.pan_hold = float(np.clip(self.pan_sign * yaw, -self.pan_limit, self.pan_limit))
         goal, rate = self.pan_hold, self.pan_rate
         now = time.monotonic()
+        dt, self.pan_t = min(now - self.pan_t, 0.2), now    # 타이머가 밀려도 pan_rate 를 지키게 실제 간격으로
         rescan = now < self.scan_until and self.state not in (IDLE, DONE)
         long_stop = self.state == STOP and self.stop_since is not None and \
             self.pan_scan_after > 0 and now - self.stop_since > self.pan_scan_after
@@ -394,7 +406,7 @@ class LanePathNode(Node):
             elif abs(self.pan_cmd - self.scan_dir * self.pan_limit) < 1e-3:
                 self.scan_dir = -self.scan_dir          # 끝에 닿으면 반대로
             goal, rate = self.scan_dir * self.pan_limit, self.pan_scan_rate
-        step = rate / self.path_rate
+        step = rate * dt
         self.pan_cmd += float(np.clip(goal - self.pan_cmd, -step, step))
         self.pan_pub.publish(Float64(data=self.pan_cmd))
 
