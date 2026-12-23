@@ -77,18 +77,18 @@ class LanePathNode(Node):
         # 약 0.46 초 늦었음 (2026-12-22 bag). 사이 주기는 마지막 경로 + 지금 자세로 계산
         self.pan_hz = p('pan_hz', 30.0).value
         self.pan_look = p('pan_look', 1.0).value
-        self.pan_limit = math.radians(p('pan_limit_deg', 43.0).value)
+        self.pan_limit = math.radians(p('pan_limit_deg', 55.0).value)
         self.pan_sign = p('pan_sign', 1.0).value           # URDF camera_pan_joint: 위에서 반시계 방향 +
         self.pan_xy = tuple(p('pan_xy', [0.268, 0.008]).value)   # TF 를 못 받을 때 (base_front)
-        # 목표는 이 길이 이상인 경로로만 바꿈 (짧은 경로는 목표가 반대편으로 튀어 팬이 ±43° 를 오감, 2026-12-16 bag)
+        # 목표는 이 길이 이상인 경로로만 바꿈 (짧은 경로는 목표가 반대편으로 튀어 팬이 양 끝을 오감, 2026-12-16 bag)
         self.pan_min_path = p('pan_min_path', 0.4).value
         self.pan_rate = math.radians(p('pan_rate_deg', 90.0).value)   # 목표 변화 속도 제한 (흔들림 / 시야 공백)
         # STOP 이 이만큼 이어지면 팬으로 좌우 끝까지 훑어 코너 출구를 찾는다 (0 이면 안 함).
         # 2026-12-16 bag: 90° 가까운 코너에서 출구가 시야(팬 +24°) 밖이라 경로가 짧은 채로 멈춤
         self.pan_scan_after = p('pan_scan_after', 1.5).value
         self.pan_scan_rate = math.radians(p('pan_scan_rate_deg', 45.0).value)   # 훑을 때는 천천히 (흔들림)
-        # ~/scan 한 번에 훑는 시간: 지금 각도 -> 한쪽 끝 -> 반대쪽 끝 (±43°, 45°/s 면 약 3 초) + 여유
-        self.pan_rescan_time = p('pan_rescan_time', 4.0).value
+        # ~/scan 한 번에 훑는 시간: 지금 각도 -> 한쪽 끝 -> 반대쪽 끝 (±55°, 45°/s 면 최대 약 3.7 초) + 여유
+        self.pan_rescan_time = p('pan_rescan_time', 4.5).value
 
         self.state = IDLE
         self.reason = ''

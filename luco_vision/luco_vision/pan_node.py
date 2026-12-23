@@ -3,7 +3,7 @@
 
 - 목표: target_topic (std_msgs/Float64, rad, URDF camera_pan_joint 기준: 위에서 볼 때 반시계 방향 +)
   (2026-12-18 팔 담당이 URDF 축을 0 0 -1 → 0 0 1 로 바꿈: 모터와 같은 부호. 그래서 direction 기본 +1)
-- 기계 제한 ±45° (가운데 기준). limit_deg − margin_deg 안으로 자름.
+- 기계 제한 ±55° (가운데 기준, 2026-12-23 ±45 에서 늘림). limit_deg − margin_deg 안으로 자름.
 - 목표가 target_timeout 초 동안 안 오면 가운데(0)로 돌아감 (조이스틱으로 돌려 둔 각도가 있으면 그 각도 유지).
 
 조이스틱 (joy_topic, luco_joy 의 joy_node 원시 번호, DualSense). 주행 모드(/teleop_mode 가 arm 이 아님)에서만
@@ -149,8 +149,8 @@ class PanNode(Node):
         self.direction = p('direction', 1).value          # URDF 와 모터 모두 반시계 + (예전 URDF 는 -1)
         self.joint = p('joint_name', 'camera_pan_joint').value
         rate = p('rate', 30.0).value
-        limit = math.radians(p('limit_deg', 45.0).value)   # 기계 제한 (가운데 기준 ±)
-        margin = math.radians(p('margin_deg', 2.0).value)
+        limit = math.radians(p('limit_deg', 55.0).value)   # 기계 제한 (가운데 기준 ±)
+        margin = math.radians(p('margin_deg', 0.0).value)   # 한계 안쪽 여유 (예전 2, 12-23 0 으로)
         self.max_speed = p('max_speed_deg', 60.0).value    # deg/s
         self.target_timeout = p('target_timeout', 1.0).value
         self.deadband = math.radians(p('deadband_deg', 0.3).value)   # 이보다 작게 바뀌면 안 씀
