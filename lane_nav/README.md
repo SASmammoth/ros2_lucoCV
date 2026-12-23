@@ -20,7 +20,7 @@
 - 카메라 TF: realsense frame_id 는 URDF 와 안 이어짐 → URDF `head_camera_optical_frame` + 렌즈 오프셋(`camera_offset`).
   pan 관절 각도는 `pan_node`(또는 `pan_state_node`, luco_vision)가 발행해야 TF 가 이어진다.
 - 외형: 대회 기준 "바퀴가 선에 닿으면" → 바퀴 외형 0.584 x 0.424 m (`core/footprint.py`).
-- 카메라 pan: `pan_node` 가 가운데 기준 ±55° 로 자름 (모터 Position Limit 도 같은 값). `lane_path_node` 가 경로 1 m 앞 점 쪽을
+- 카메라 pan: `pan_node` 가 가운데 기준 ±70° 로 자름 (모터 Position Limit 도 같은 값). `lane_path_node` 가 경로 1 m 앞 점 쪽을
   `/lane/pan_target` 으로 30 Hz (`pan_hz`, 경로는 5 Hz 그대로) 로 보냄 (135° 코너에서 다음 차로를 보려면 필요, sim_track). U2D2 는 한 프로그램만 쓸 수 있음.
 
 ## 2단계 실행 (로봇 PC 명령은 직접 실행)
@@ -177,7 +177,7 @@ ros2 topic echo /camera_calib/status
     같으면 감속 · 정지. 막히면 `lane_drive` 는 `stopped:` 로 기다리고, 15 초 넘게 막히면 `failed`.
   - bag + 가짜 고정 장애물: 로봇 앞면 약 15 cm 앞에서 정지, 지나간 뒤 다시 출발.
 - 제어기가 error_code 104(갈 수 있는 궤적 없음, 주로 MPPI 차선 지도 모드 코너)로 멈추면 `lane_drive` 가
-  `lane_path_node` `~/scan` 으로 카메라 팬을 좌우 끝까지 한 번 훑게 하고(약 4.5 초) 다시 출발한다 (막힐 때마다 2 번까지,
+  `lane_path_node` `~/scan` 으로 카메라 팬을 좌우 끝까지 한 번 훑게 하고(약 5.5 초) 다시 출발한다 (막힐 때마다 2 번까지,
   `lane_drive.yaml` `rescan_codes` / `rescan_max` / `rescan_wait`, `lane_nav.yaml` `pan_rescan_time`).
   훑는 동안 지나온 차로 중심선을 따라 `backup_dist`(10 cm) 후진: 주행 중 모아 둔 중심선 점(`/lane/path` 의 0.4 m 앞 점)
   중 로봇 뒤쪽 점을 `lane_drive` 가 직접 따라감 (0.17 m/s, 차로 방향 + 중심선 쪽으로 최대 0.25 rad/s 만 돎 — 크게 돌면
@@ -188,6 +188,7 @@ ros2 topic echo /camera_calib/status
   `clear_yaw_deg`, 12-23). 시간만 보면 제자리에 낀 채로 막힘 시간이 처음부터 다시 세어져 아래 RPP 전환이 늦었음.
 - RPP 모드 회전 감속 (`turn_slow`, 12-23): `/lane/path` 가 15° 넘게 꺾이면 줄이기 시작해 40° 이상이면 50 %(0.2 m/s).
   `lane_drive` 가 `/lane/speed_limit`(nav2_msgs/SpeedLimit, %)으로 보냄. MPPI 모드와 아래 2 초 RPP 에는 안 씀.
+  lookahead 도 속도에 비례해 곡선에서 0.35 -> 0.25 m 로 짧아짐 (`nav2_rpp.yaml` `use_velocity_scaled_lookahead_dist`).
 - MPPI 모드에서 104 막힘이 `rescan_hold_timeout`(30 초)을 넘으면 실패 대신 RPP 제어기를 켜고 `rpp_assist_time`(2 초)
   동안 RPP 로 경로를 따라간 뒤 MPPI 로 돌아옴 (막힘 시간 처음부터). 한 주행에 `rpp_assist_max`(3) 번까지.
 - 격자 / 경로 좌표: `lane_nav.launch.py` / `lane_stack.launch.py` 기본 `odom_frame` = `lio_world` (빈 값도) → FAST-LIO
@@ -302,6 +303,6 @@ python3 tools/sim_track.py --noise --runs 20      # 폐루프 시뮬레이션, �
 | 노란 선 너머 | — | 선 양끝에서 앞으로 가상 벽 (`finish_walls`, `/lane_grid` 에만 겹침) | 선 너머가 넓은 바닥이면 leak 으로 멈추고 목표가 옆으로 빠짐 |
 | `roi_top_ratio` | 0.3 | 0 | 피치 45° 는 화면 전체가 바닥, 0.3 이면 양쪽 선이 잘림 |
 | 영상 구독 QoS | sensor_data | reliable | realsense 발행과 같게, best effort 로는 큰 영상이 안 넘어옴 |
-| 카메라 pan | — | 경로 1 m 앞 쪽으로 돌림 (`pan_node`, ±55°) | 135° 코너에서 다음 차로가 화각 밖 |
+| 카메라 pan | — | 경로 1 m 앞 쪽으로 돌림 (`pan_node`, ±70°) | 135° 코너에서 다음 차로가 화각 밖 |
 | 정지 판정 | — | 남은 경로 < `finish_tol` (5 cm) 이면 DONE | 정지 평면 직전에 멈추면 FINISH 에 머묾 |
 | 제어 | MPPI | Nav2 RPP (4단계) | NUC 에서 MPPI 가 10 Hz 도 안 나옴 (팀원 기록) |

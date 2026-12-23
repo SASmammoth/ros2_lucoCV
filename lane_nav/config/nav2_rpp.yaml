@@ -45,11 +45,14 @@
       plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
       desired_linear_vel: 0.4           # 2026-12-16 0.15 → 0.4. 급커브는 아래 regulated 로 감속.
                                         # drive_guard 가 바퀴 1.5 rad/s(약 0.17 m/s) 아래 명령은 올림
-      lookahead_dist: 0.35
+      # lookahead = 실제 속도 x lookahead_time, min ~ max 로 자름 (12-23). 곡선에서는 lane_drive 의 turn_slow 가
+      # 속도를 줄이므로 lookahead 도 같이 짧아짐: 0.4 m/s -> 0.35 m (예전 고정값), 약 0.29 m/s 이하 -> 0.25 m
+      # 모의 주행 2 번씩: 바퀴~선 최소 여유 3.2~3.4 -> 3.9~4.0 cm, 시간 / 회전 떨림은 같음. 0.20 은 더 나아지지 않음
+      lookahead_dist: 0.35              # use_velocity_scaled_lookahead_dist 가 false 일 때만 씀
       min_lookahead_dist: 0.25
-      max_lookahead_dist: 0.5
-      lookahead_time: 1.5
-      use_velocity_scaled_lookahead_dist: false
+      max_lookahead_dist: 0.35
+      lookahead_time: 0.875
+      use_velocity_scaled_lookahead_dist: true
       use_rotate_to_heading: false
       rotate_to_heading_angular_vel: 0.8
       rotate_to_heading_min_angle: 3.14
