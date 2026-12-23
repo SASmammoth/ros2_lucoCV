@@ -145,7 +145,7 @@ class LaneDrive(Node):
         # 이 중단 코드면 카메라로 다시 보고 재시도 (위 docstring). 104 = controller patience exceeded
         self.rescan_codes = list(p('rescan_codes', [104]).value)
         self.rescan_max = p('rescan_max', 2).value
-        self.rescan_wait = p('rescan_wait', 5.0).value   # 훑는 시간: pan_rescan_time(4.5) + 여유
+        self.rescan_wait = p('rescan_wait', 6.0).value   # 훑는 시간: pan_rescan_time(5.5) + 여유
         self.rescan_hold = p('rescan_hold_timeout', 30.0).value   # rescan_codes 막힘은 이만큼 넘어야 실패
         # 104 로 끼면 지나온 중심선을 따라 후진 (위 docstring)
         self.backup_dist = p('backup_dist', 0.0).value          # 12-21 기본 끔 (실차에서 선을 넘음)
