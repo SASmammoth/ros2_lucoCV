@@ -69,6 +69,24 @@ ros2 launch box_pose box_pose.launch.py
 - 한 번만 추정: `ros2 service call /box_pose_node/estimate std_srvs/srv/Trigger`
 - 설정(상자 치수, 카메라 오프셋 등): `config/box_pose.yaml`
 
+## 크기 검사 (합판 배경 오검출 거르기)
+
+YOLO 가 합판(벽, 선 안쪽 바닥)을 victim box 로 잘못 보는 것을 위치 추정 전에 거름 (`size_check.py`).
+검출마다 마스크 안 깊이 점을 `base_link` 로 옮겨 실제 크기를 재고, 상자 치수와 다르면 그 검출은 안 씀.
+
+| 거르는 경우 | victim box (30 cm) 기준 |
+|---|---|
+| 너무 넓음 / 높음 | 39.5 cm 보다 큼 (`size_tol`, `size_margin`) |
+| 윗면이 너무 위 | 바닥에서 40 cm 보다 위 (`size_top_margin`) |
+| 바닥 / 납작함 | 바닥보다 높은 점이 거의 없거나, 윗면 높이·위아래 길이가 6 cm 보다 작음 |
+| 너무 작음 / 낮음 | 15 cm 보다 작음 (`size_min_ratio`). 마스크가 화면 끝에 닿으면(잘려 보임) 검사 안 함 |
+
+- 켜고 끄기: `box0_size_check`(기본 false), `box1_size_check`(기본 true). 바꾼 뒤 cleanup → configure
+- 뺀 검출은 로그 `크기가 안 맞아 뺀 검출: ...`, `~/boxes` JSON 의 `rejected`(잰 크기, 이유),
+  `~/get_pose` 의 `검출 없음 (크기가 안 맞아 뺌: ...)` 에 나옴
+- `box_pose_node` 만 거름. `/box_detector_node/<cam>/detections` 와 디버그 영상에는 YOLO 결과가 그대로 나옴
+- 상자와 크기가 비슷한 합판 조각이 바닥에 서 있으면 크기로는 구분 못 함
+
 ## 카메라 TF
 
 상자 점은 **영상 `header.frame_id`(드라이버 컬러 optical 프레임)** 의 TF 로 `base_link` 로 옮김 (`optical_frame` 이

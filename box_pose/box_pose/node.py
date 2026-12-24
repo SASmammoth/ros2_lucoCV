@@ -74,6 +74,7 @@ from .estimator import (Box, CloudParams, estimate_frame, merge_cameras, merge_f
 from .interface import box_to_msg
 from .images import color_to_bgr, depth_to_array, draw_dets, mono8_to_array, to_jpeg_msg
 from .lifecycle_guard import guard_change_state
+from .size_check import SizeParams
 from .top_view import approach_hit, draw_top, estimate_top, gripper_offset, top_spec, TopParams
 
 
@@ -171,6 +172,7 @@ class BoxPoseNode(Node):
         self.set_lc('unconfigured')
         self.lock = threading.Lock()
         self.run_lock = threading.Lock()    # ~/get_pose(refresh) 와 타이머가 동시에 추정하지 않게
+        self.last_rejected = {}             # 최근 추정에서 크기가 안 맞아 뺀 것 {상자 이름: 설명}
         self.last = None                    # 최근 추정 (stamp, boxes, n_frames). 없으면 None
         self.tf_buffer = None
         self.tf_node = None
@@ -265,6 +267,13 @@ class BoxPoseNode(Node):
         self.floor_params = FloorParams(
             band=p('floor_band', 0.08), max_tilt_deg=p('floor_max_tilt_deg', 10.0),
             max_shift=p('floor_max_shift', 0.08), min_points=p('floor_min_points', 400))
+
+        # 크기 검사 (size_check.py): 마스크 + 깊이로 잰 크기가 상자 치수와 다른 검출(합판 등)을 뺌
+        self.size_params = SizeParams(
+            tol=p('size_tol', 0.25), margin=p('size_margin', 0.02),
+            top_margin=p('size_top_margin', 0.10), min_ratio=p('size_min_ratio', 0.5))
+        self.size_checked = {i: self.size_params for i in range(2)
+                             if p(f'box{i}_size_check', i == 1)}
 
         self.box_params = []
         for i, (name, is_open) in enumerate((('00_supply_box', False), ('01_victim_box', True))):
@@ -603,6 +612,9 @@ class BoxPoseNode(Node):
         elif not picked:
             response.success = False
             response.message = f'{request.class_name or "상자"} 검출 없음'
+            why = [t for n, t in self.last_rejected.items() if request.class_name in ('', n)]
+            if why:
+                response.message += f' (크기가 안 맞아 뺌: {"; ".join(why)})'
         else:
             b = response.box
             response.success = b.ok
@@ -688,6 +700,7 @@ class BoxPoseNode(Node):
         found, errors, shown = [], [], []   # shown: 카메라별 마지막 (프레임, T, k, 검출)
         n_used, stamp = 0, None
         seeds = {}                          # 앞 카메라(헤드)의 ok 결과 → 다음 카메라의 추가 시작점
+        rejected = []                       # 크기가 안 맞아 뺀 검출 (카메라, class_id, 점수, SizeResult)
         floor_log = {}                      # 카메라별 마지막 프레임의 바닥 보정 (FloorFix)
         for name, frames in collected.items():
             cam = self.cameras[name]
@@ -695,7 +708,7 @@ class BoxPoseNode(Node):
                 errors.append(f'{name}: 영상·검출 결과 또는 camera_info 가 안 들어옴 '
                               f'(box_detector_node active 인지)')
                 continue
-            results = []
+            results, bad = [], []
             for (color_msg, depth_msg), dets in frames:
                 try:
                     T = self.lookup(cam, color_msg.header)
@@ -718,8 +731,9 @@ class BoxPoseNode(Node):
                 results.append(estimate_frame(dets, depth, cam.k, T, self.specs,
                                               self.cloud_params, self.fit_params,
                                               self.get_logger().info, cam.top_cut, name,
-                                              seeds))
+                                              seeds, self.size_checked, bad))
                 last = ((color_msg, depth_msg), T, cam.k, dets)
+            rejected += [(name, *r) for r in bad]
             if not results:
                 continue
             merged = merge_frames(results, self.fit_params)
@@ -737,11 +751,16 @@ class BoxPoseNode(Node):
             self.get_logger().warning(e)
         for name, fix in floor_log.items():
             self.get_logger().info(f'{name}: {fix.describe()}')
+        reject_text = self.describe_rejected(rejected)
+        if reject_text:
+            self.get_logger().warning(f'크기가 안 맞아 뺀 검출: {reject_text}')
         boxes = merge_cameras(found, self.camera_names)    # cameras 순서 = 우선순위
         for box in boxes:
             if not box.ok:
                 self.get_logger().warning(f'{box.spec.name} ({box.camera}): {box.reason}')
         self.last = (stamp, boxes, n_used)
+        self.last_rejected = {self.specs[c].name: self.describe_rejected(
+            [r for r in rejected if r[1] == c]) for c in {r[1] for r in rejected}}
         data = {
             'frame_id': self.base_frame,
             'stamp': stamp.sec + stamp.nanosec * 1e-9,
@@ -750,6 +769,10 @@ class BoxPoseNode(Node):
             'floor': {name: {'ok': fix.ok, 'tilt_deg': round(fix.tilt_deg, 2),
                              'dz': round(fix.dz, 4), 'reason': fix.reason}
                       for name, fix in floor_log.items()},
+            'rejected': [{'camera': name, 'class_name': self.specs[class_id].name,
+                          'score': round(float(score), 3), 'width': round(s.width, 3),
+                          'height': round(s.height, 3), 'reason': s.reason}
+                         for name, class_id, score, s in rejected],
             'boxes': [b.to_dict(self.fit_params.floor_z, self.fit_params.sym90_tol)
                       for b in boxes],
         }
@@ -869,6 +892,14 @@ class BoxPoseNode(Node):
             f'{g}, {"ok" if box.ok else "NG " + box.reason}, {r.fix.describe()} '
             f'({time.monotonic() - start:.1f}s)')
         return bool(box.ok) and grip is not None, text
+
+    def describe_rejected(self, rejected):
+        """뺀 검출 요약: 카메라·상자별 개수와 마지막 이유."""
+        groups = {}
+        for name, class_id, _, size in rejected:
+            groups.setdefault((name, class_id), []).append(size.reason)
+        return ', '.join(f'{self.specs[c].name}[{name}] {len(r)}개 ({r[-1]})'
+                         for (name, c), r in groups.items())
 
     def fail(self, reason):
         self.get_logger().warning(reason)

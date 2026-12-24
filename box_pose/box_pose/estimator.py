@@ -5,6 +5,7 @@ import numpy as np
 
 from .box_fit import BoxSpec, corners, fit_box, FitParams, is_square
 from .cloud import mask_to_points, preprocess, transform
+from .size_check import check_size
 from .symmetry import combine, normalize
 
 
@@ -47,7 +48,7 @@ def order_of(spec, tol):
 
 
 def estimate_frame(dets, depth, k, T, specs, cloud_params, fit_params, log=None, top_cut=False,
-                   camera='', seeds=None):
+                   camera='', seeds=None, size_params=None, rejected=None):
     """
     dets: Detector 결과. specs: {class_id: BoxSpec}. T: base ← camera optical (4×4).
 
@@ -55,12 +56,22 @@ def estimate_frame(dets, depth, k, T, specs, cloud_params, fit_params, log=None,
     헤드 카메라는 낮아서 키 큰 상자의 위쪽이 안 보이므로 False.
     camera: 결과(Box.camera)에 적을 카메라 이름.
     seeds: {class_id: [(x, y, θ), ...]} 추가 시작점 (앞서 처리한 카메라의 결과).
+    size_params: {class_id: SizeParams} 이 상자는 마스크 + 깊이로 잰 크기가 치수와 맞는 검출만 씀.
+    rejected: list 를 주면 크기가 안 맞아 뺀 검출 (class_id, score, SizeResult) 를 넣음.
     """
     boxes = []
     for class_id, score, mask in dets:
         spec = specs.get(class_id)
         if spec is None:
             continue
+        if size_params and class_id in size_params:
+            size = check_size(depth, mask, k, T, spec, fit_params.floor_z, size_params[class_id],
+                              cloud_params.depth_scale, cloud_params.mask_erode_px,
+                              cloud_params.z_floor)
+            if not size.ok:
+                if rejected is not None:
+                    rejected.append((class_id, score, size))
+                continue
         cam = mask_to_points(depth, mask, k, cloud_params.depth_scale,
                              cloud_params.mask_erode_px, cloud_params.max_range)
         cut_spec = spec if top_cut else replace(spec, top_cut=0.0)

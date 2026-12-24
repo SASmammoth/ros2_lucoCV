@@ -63,6 +63,13 @@
     max_rms: 0.012
     inlier_dist: 0.02
     min_inlier_ratio: 0.6
+    # 크기 검사: YOLO 마스크 + 깊이로 잰 실제 크기가 상자 치수와 다른 검출(합판 배경 등)을 추정 전에 뺌
+    box0_size_check: false
+    box1_size_check: true           # victim box 만
+    size_tol: 0.25                  # 치수보다 이 비율까지 큰 것은 허용 (30 cm → 39.5 cm 까지)
+    size_margin: 0.02               # 더하는 여유 (m)
+    size_top_margin: 0.10           # 윗면이 바닥에서 H + 이 값보다 높으면 뺌 (m)
+    size_min_ratio: 0.5             # 치수의 이 비율보다 작으면 뺌 (화면 끝에서 잘린 것은 제외)
     n_frames: 5
     open_box_drop_inner: true
     publish_markers: true
