@@ -76,18 +76,23 @@ YOLO 가 합판(벽, 선 안쪽 바닥)이나 크기가 다른 하얀 통을 vic
 
 | 거르는 경우 | victim box (30 cm) 기준 |
 |---|---|
-| 너무 넓음 / 높음 | 39.5 cm 보다 큼 (`size_tol`, `size_margin`) |
+| 너무 넓음 / 높음 | 44 cm 보다 큼 (`size_tol`, `size_margin`) |
 | 윗면이 너무 위 | 바닥에서 40 cm 보다 위 (`size_top_margin`) |
 | 바닥 / 납작함 | 바닥보다 높은 점이 거의 없거나, 윗면 높이·위아래 길이가 6 cm 보다 작음 |
 | 너무 작음 | 폭이 25.5 cm 보다 작음 (`size_min_ratio`). 폭의 끝이 화면 끝에서 잘렸을 때만 검사 안 함 |
-| 너무 낮음 | 윗면이 15 cm 보다 낮음 (`size_min_height_ratio`). 화면 끝에 닿으면 검사 안 함 |
+| 너무 낮음 | 윗면이 25.5 cm 보다 낮음 (`size_min_height_ratio`). 윗면이 화면 끝에서 잘렸을 때만 검사 안 함 |
 
-- 옆이 화면 끝에서 잘리면 폭을 알 수 없어 통과시키고, `~/boxes` 의 `size_known: false` 와
+- 옆이 화면 끝에서 잘리면 폭을 알 수 없어 높이만 보고 통과시키고, `~/boxes` 의 `size_known: false` 와
   로그·`~/get_pose` 메시지의 `크기 확인 못 함` 으로 알림. 이때는 상자가 다 보이게 움직여 다시 재는 것이 안전
+- 2 m 보다 멀면 작다·낮다고 거르지 않음 (작게 재짐). `size_known: false` 로 통과
+- 카메라 하나만: `/box_pose_node/wrist/estimate`, `/box_pose_node/head/estimate` (Trigger, 응답 JSON 은 `~/estimate` 와 같음).
+  `rejected_spots` = 프레임 절반 이상에서 크기가 다르다고 거른 자리 (`xy_map`: map 좌표). `luco3dnav` 미션의 VICTIM 단계가
+  이걸로 다른 물체를 후보에서 뺌 (미션이 이 노드를 켜고 끔)
 - 카메라끼리 판단이 다를 때: 크기를 확인한 결과가 크기를 모르는 결과보다 먼저 (헤드가 잘려 보이면 손목).
   둘 다 확인했거나 둘 다 모르면 전처럼 헤드가 먼저. 한 카메라가 프레임 절반 이상에서 크기 때문에 거른 물체는
   다른 카메라가 같은 자리에서 낸 크기를 모르는 결과도 버림 (`estimator.py` `drop_rejected`)
 - 2026-12-24 bag 기준: 폭 약 20 cm 하얀 통은 19~23.6 cm 로 재짐. 합성 30 cm 상자는 28~33 cm.
+  합판 구조물은 윗면 21~23 cm, 종이 victim box 는 27~31 cm (손목, 바닥 보정 뒤).
   피팅(`ok`)은 앞면 하나만 맞아도 통과라 작은 통을 못 거름
 - 켜고 끄기: `box0_size_check`(기본 false), `box1_size_check`(기본 true). 바꾼 뒤 cleanup → configure
 - 뺀 검출은 로그 `크기가 안 맞아 뺀 검출: ...`, `~/boxes` JSON 의 `rejected`(잰 크기, 이유),

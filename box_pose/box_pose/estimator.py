@@ -164,6 +164,36 @@ def drop_rejected(boxes, rejected, n_frames):
     return keep, dropped
 
 
+def rejected_spots(rejected, n_frames, radius=0.3):
+    """
+    크기 때문에 거른 검출을 자리별로 묶음: [{'camera', 'class_id', 'xy', 'count', 'reason', ...}].
+
+    rejected: [(카메라, class_id, score, SizeResult)], n_frames: {카메라: 추정에 쓴 프레임 수}.
+    크기가 다른 게 확실하고(decisive) 프레임 절반 이상에서 거른 자리만. 다른 노드(미션)가 이 자리의 물체를
+    상자 후보에서 빼는 데 씀.
+    """
+    groups = []
+    for camera, class_id, _, size in rejected:
+        if not size.decisive:
+            continue
+        for g in groups:
+            if (g[0][:2] == (camera, class_id)
+                    and np.linalg.norm(np.subtract(g[0][2].center, size.center)) < radius):
+                g.append((camera, class_id, size))
+                break
+        else:
+            groups.append([(camera, class_id, size)])
+    out = []
+    for g in groups:
+        camera, class_id, last = g[-1]
+        if 2 * len(g) >= n_frames.get(camera, 1):
+            out.append({'camera': camera, 'class_id': class_id, 'count': len(g),
+                        'xy': np.median([s.center for *_, s in g], axis=0),
+                        'width': float(np.median([s.width for *_, s in g])),
+                        'top': float(np.median([s.top for *_, s in g])), 'reason': last.reason})
+    return out
+
+
 def merge_cameras(boxes, priority=('head', 'wrist')):
     """
     여러 카메라의 결과(각각 merge_frames 한 것)에서 상자 종류마다 하나만 남김.
@@ -201,4 +231,4 @@ def select_boxes(boxes, class_name=''):
 
 
 __all__ = ['Box', 'BoxSpec', 'CloudParams', 'FitParams', 'drop_rejected', 'estimate_frame',
-           'merge_cameras', 'merge_frames', 'seeds_from', 'select_boxes']
+           'merge_cameras', 'merge_frames', 'rejected_spots', 'seeds_from', 'select_boxes']

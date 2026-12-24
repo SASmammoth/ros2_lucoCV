@@ -30,6 +30,7 @@
     info_topic: "/head/camera/color/camera_info"
     qos_reliable: true              # realsense 기본 발행과 같게. best effort 면 false
     base_frame: "base_link"
+    map_frame: "map"                # 결과에 이 좌표도 같이 적음 (xy_map, TF 가 없으면 null)
     # 카메라 TF: 비우면 영상 header.frame_id (head_d435_color_optical_frame, 드라이버 공장 보정 포함).
     # 드라이버 TF 는 luco_vision/camera_frames.py 정적 TF 로 URDF head_camera_link 에 붙음.
     # 예전 방식: optical_frame "head_camera_optical_frame" + camera_offset [-0.0325, 0.0, -0.0023]
@@ -67,11 +68,11 @@
     # 크기 검사: YOLO 마스크 + 깊이로 잰 실제 크기가 상자 치수와 다른 검출(합판 배경 등)을 추정 전에 뺌
     box0_size_check: false
     box1_size_check: true           # victim box 만
-    size_tol: 0.25                  # 치수보다 이 비율까지 큰 것은 허용 (30 cm → 39.5 cm 까지)
+    size_tol: 0.4                   # 치수보다 이 비율까지 큰 것은 허용 (30 cm → 44 cm 까지)
     size_margin: 0.02               # 더하는 여유 (m)
     size_top_margin: 0.10           # 윗면이 바닥에서 H + 이 값보다 높으면 뺌 (m)
     size_min_ratio: 0.85            # 폭이 치수의 이 비율보다 작으면 뺌 (30 cm → 25.5 cm. 폭이 잘려 보이면 제외)
-    size_min_height_ratio: 0.5      # 윗면 높이가 H 의 이 비율보다 작으면 뺌 (화면 끝에 닿으면 제외)
+    size_min_height_ratio: 0.85     # 윗면 높이가 H 의 이 비율보다 작으면 뺌 (30 cm → 25.5 cm. 윗면이 잘려 보이면 제외)
     n_frames: 5
     open_box_drop_inner: true
     publish_markers: true

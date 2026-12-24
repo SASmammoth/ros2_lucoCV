@@ -10,7 +10,9 @@ YOLO 검출의 실제 크기 검사 (ROS 의존 없음). 합판 배경, 크기�
   바닥이다   : 깊이는 있는데 바닥보다 높은 점이 거의 없음, 또는 윗면 높이나 위아래 길이 < H × low_ratio
   작다       : 바닥과 나란한 길이 < 치수 × min_ratio. 상자는 볼록해서 보이는 면은 한 변이 다 보이므로
                화면 끝에서 그 변이 잘린 경우만 빼고 항상 검사 (잘렸으면 known = False, 통과)
-  낮다       : 윗면 높이 < H × min_height_ratio (마스크가 화면 끝에 닿으면 검사 안 함)
+  (작다·낮다는 trust_range 안에서만)
+  낮다       : 윗면 높이와 위아래 길이가 모두 < H × min_height_ratio. 폭이 잘려도 윗면이 보이면 검사
+               (윗면이 화면 끝에서 잘린 경우만 안 함)
 
 길이는 위에서 본 1 cm 격자에서 이어진 가장 큰 덩어리로 잰다: 마스크 가장자리로 새어 들어온 먼 배경 점은
 덩어리가 달라 빠지고, 비스듬해서 점이 적은 면도 길이가 줄지 않는다.
@@ -25,16 +27,17 @@ from .cloud import mask_to_points, transform
 
 @dataclass
 class SizeParams:
-    tol: float = 0.25           # 치수보다 이 비율까지 큰 것은 허용
+    tol: float = 0.4            # 치수보다 이 비율까지 큰 것은 허용 (움직이는 중에는 30 cm 가 39 cm 로도 재짐)
     margin: float = 0.02        # 더하는 여유 (m, 깊이 잡음)
     top_margin: float = 0.10    # 윗면 높이 여유 (m, 카메라 기울기·높이 오차)
     min_ratio: float = 0.85     # 보이는 변의 길이가 치수의 이 비율보다 작으면 거름
-    min_height_ratio: float = 0.5   # 윗면 높이가 H 의 이 비율보다 작으면 거름
+    min_height_ratio: float = 0.85  # 윗면 높이가 H 의 이 비율보다 작으면 거름
     low_ratio: float = 0.2      # 윗면 높이나 위아래 길이가 H 의 이 비율보다 작으면 바닥 (잘려 보여도 거름)
     pct: float = 3.0            # 높이를 잴 때 위아래에서 버리는 점 비율 (%)
     cell: float = 0.01          # 덩어리를 찾는 격자 (m)
     min_points: int = 50        # 이보다 적으면 판단 안 함 (추정 쪽 min_points 가 거름)
     max_range: float = 6.0      # 크기를 잴 때 쓰는 최대 거리 (m)
+    trust_range: float = 2.0    # 이보다 멀면 작다 / 낮다고 거르지 않음 (마스크 침식·깊이 잡음으로 작게 재짐)
     max_points: int = 10000
 
 
@@ -118,9 +121,14 @@ def check_size(depth, mask, k, T, spec, floor_z, params=SizeParams(), depth_scal
 
     side = max(spec.L, spec.W)
     width, known = horizontal_size(pts[:, :2], border, side / 4)
+    close = float(np.median(cam[:, 2])) <= params.trust_range
+    known = known and close
     z_lo, z_hi = np.percentile(pts[:, 2], [params.pct, 100 - params.pct])
     height, top = float(z_hi - z_lo), float(z_hi - floor_z)
     thin = min(top, height)
+    # 가장 높은 곳이 화면 끝이면 그 위가 더 있을 수 있음. 위아래 길이도 같이 보는 건 카메라 높이 오차 때문
+    top_seen = border[pts[:, 2] > z_hi - 0.02].mean() <= 0.5
+    tall = max(top, height)
 
     def limit(size):
         return size * (1 + params.tol) + params.margin
@@ -138,8 +146,8 @@ def check_size(depth, mask, k, T, spec, floor_z, params=SizeParams(), depth_scal
         reason = f'바닥처럼 납작함 {cm(thin, "<", spec.H * params.low_ratio)}'
     elif known and width < side * params.min_ratio:
         reason = f'너무 작음 {cm(width, "<", side * params.min_ratio)}'
-    elif not border.any() and top < spec.H * params.min_height_ratio:
-        reason = f'너무 낮음 {cm(top, "<", spec.H * params.min_height_ratio)}'
+    elif close and top_seen and tall < spec.H * params.min_height_ratio:
+        reason = f'너무 낮음 {cm(tall, "<", spec.H * params.min_height_ratio)}'
     center = tuple(float(c) for c in (pts[:, :2].min(axis=0) + pts[:, :2].max(axis=0)) / 2)
     decisive = bool(reason) and thin >= spec.H * params.low_ratio
     return SizeResult(not reason, reason, width, height, top, known, center, decisive)

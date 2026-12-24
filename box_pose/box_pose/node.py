@@ -24,6 +24,7 @@ auto_period > 0 이면 그 주기로 스스로 추정 (디버그용).
 ~/get_pose (luco_interfaces/GetBoxPose) 는 태스크 플래너·팔 쪽에서 쓰는 조회 서비스.
 가장 최근 추정 결과(refresh=true 면 지금 새로 추정한 결과)를 x, y, th 등 필드로 돌려줌.
 
+~/<카메라>/estimate (std_srvs/Trigger): 카메라 하나만으로 ~/estimate 와 같은 일 (응답 JSON 도 같음).
 ~/estimate_top (std_srvs/Trigger): 손목 카메라로 victim box 를 위에서 내려다볼 때 (top_view.py).
 YOLO 없이 깊이 화면 전체로 열린 상자 + 열십자 칸막이를 맞추고, 결과를 base 좌표와 함께
 그리퍼 기준(TCP → 상자 윗면 가운데, gripper_base_link 축)으로 응답 message 와 ~/top 에 JSON 으로 냄.
@@ -71,7 +72,7 @@ from .cloud import draw_wireframe, EDGES, transform
 from .detections import decode, names_of, stamp_key
 from .floor import floor_correction, FloorParams
 from .estimator import (Box, CloudParams, drop_rejected, estimate_frame, merge_cameras,
-                        merge_frames, seeds_from, select_boxes)
+                        merge_frames, rejected_spots, seeds_from, select_boxes)
 from .interface import box_to_msg
 from .images import color_to_bgr, depth_to_array, draw_dets, mono8_to_array, to_jpeg_msg
 from .lifecycle_guard import guard_change_state
@@ -193,6 +194,11 @@ class BoxPoseNode(Node):
         # 서비스는 상태와 상관없이 항상 있음 (부르는 쪽이 기다리다 멈추지 않게, 비활성이면 실패 응답)
         self.create_service(Trigger, '~/estimate', self.on_estimate,
                             callback_group=service_group)
+        for name in self.camera_names:      # 카메라 하나만으로 추정 (미션: 손목으로 찾기, 헤드로 확인)
+            self.create_service(
+                Trigger, f'~/{name}/estimate',
+                lambda req, res, name=name: self.on_estimate(req, res, [name]),
+                callback_group=service_group)
         self.create_service(GetBoxPose, '~/get_pose', self.on_get_pose,
                             callback_group=query_group)
         self.create_service(Trigger, '~/estimate_top', self.on_estimate_top,
@@ -217,6 +223,7 @@ class BoxPoseNode(Node):
         # YOLO 검출 노드 (box_detector_node): {detector_ns}/<카메라 이름>/detections, mask
         self.detector_ns = p('detector_ns', '/box_detector_node').rstrip('/')
         self.base_frame = p('base_frame', 'base_link')
+        self.map_frame = p('map_frame', 'map')      # 결과에 xy_map 도 적음 (미션 노드용)
         self.camera_names = [str(c) for c in p('cameras', ['head', 'wrist'])]
         self.qos = (QoSProfile(depth=2, reliability=ReliabilityPolicy.RELIABLE)
                     if p('qos_reliable', True) else qos_profile_sensor_data)
@@ -271,9 +278,9 @@ class BoxPoseNode(Node):
 
         # 크기 검사 (size_check.py): 마스크 + 깊이로 잰 크기가 상자 치수와 다른 검출(합판 등)을 뺌
         self.size_params = SizeParams(
-            tol=p('size_tol', 0.25), margin=p('size_margin', 0.02),
+            tol=p('size_tol', 0.4), margin=p('size_margin', 0.02),
             top_margin=p('size_top_margin', 0.10), min_ratio=p('size_min_ratio', 0.85),
-            min_height_ratio=p('size_min_height_ratio', 0.5))
+            min_height_ratio=p('size_min_height_ratio', 0.85))
         self.size_checked = {i: self.size_params for i in range(2)
                              if p(f'box{i}_size_check', i == 1)}
 
@@ -548,9 +555,9 @@ class BoxPoseNode(Node):
             cam.collecting = None
             cam.enough.set()
 
-    def on_estimate(self, request, response):
+    def on_estimate(self, request, response, names=None):
         with self.request():
-            response.success, response.message = self.run()
+            response.success, response.message = self.run(names)
         return response
 
     def request(self):
@@ -686,18 +693,32 @@ class BoxPoseNode(Node):
             self.R_base_mount = tf_to_matrix(mount)[:3, :3]
         return self.calib.apply(T, cam.camera_offset, self.R_base_mount)
 
-    def run(self):
-        """한 번 추정. (성공 여부, JSON 또는 실패 이유). 결과가 나오면 self.last 갱신."""
+    def lookup_map(self, stamp):
+        """map ← base 4x4. 위치추정이 없으면 None."""
+        for t in (Time.from_msg(stamp), Time()):    # 영상 시각의 TF 가 아직이면 최신 값
+            try:
+                return tf_to_matrix(self.tf_buffer.lookup_transform(
+                    self.map_frame, self.base_frame, t))
+            except TransformException:
+                continue
+        return None
+
+    def run(self, names=None):
+        """
+        한 번 추정. (성공 여부, JSON 또는 실패 이유). 결과가 나오면 self.last 갱신.
+
+        names: 이 카메라들만 (None = 전부).
+        """
         with self.run_lock:
             if not self.active:
                 return False, self.inactive_message()
-            return self._run()
+            return self._run(names)
 
-    def _run(self):
+    def _run(self, names=None):
         start = time.monotonic()
         if self.calib is not None and self.calib.refresh():   # check_camera_pose 가 새로 저장
             self.get_logger().info(f'카메라 장착 보정 다시 읽음: {self.calib.describe()}')
-        collected = self.collect()
+        collected = self.collect(names=names)
         if not self.active:
             return self.fail('추정 중에 비활성으로 바뀜')
         found, errors, shown = [], [], []   # shown: 카메라별 마지막 (프레임, T, k, 검출)
@@ -772,6 +793,14 @@ class BoxPoseNode(Node):
         self.last = (stamp, boxes, n_used)
         self.last_rejected = {self.specs[c].name: self.describe_rejected(
             [r for r in rejected if r[1] == c]) for c in {r[1] for r in rejected}}
+        spots = rejected_spots(rejected, used)
+        T_map = self.lookup_map(stamp)
+
+        def on_map(xy):
+            if T_map is None:
+                return None
+            p = transform(np.array([[xy[0], xy[1], self.fit_params.floor_z]]), T_map)[0]
+            return [round(float(p[0]), 4), round(float(p[1]), 4)]
         data = {
             'frame_id': self.base_frame,
             'stamp': stamp.sec + stamp.nanosec * 1e-9,
@@ -784,8 +813,14 @@ class BoxPoseNode(Node):
                           'score': round(float(score), 3), 'width': round(s.width, 3),
                           'height': round(s.height, 3), 'reason': s.reason}
                          for name, class_id, score, s in rejected],
-            'boxes': [b.to_dict(self.fit_params.floor_z, self.fit_params.sym90_tol)
-                      for b in boxes],
+            # 프레임 절반 이상에서 크기가 다르다고 거른 자리 (미션이 이 자리의 물체를 후보에서 뺌)
+            'rejected_spots': [{'camera': s['camera'], 'class_name': self.specs[s['class_id']].name,
+                                'xy': [round(float(v), 4) for v in s['xy']],
+                                'xy_map': on_map(s['xy']), 'count': s['count'],
+                                'width': round(s['width'], 3), 'top': round(s['top'], 3),
+                                'reason': s['reason']} for s in spots],
+            'boxes': [{**b.to_dict(self.fit_params.floor_z, self.fit_params.sym90_tol),
+                       'xy_map': on_map(b.beta[:2])} for b in boxes],
         }
         text = json.dumps(data)
         self.result_pub.publish(String(data=text))
