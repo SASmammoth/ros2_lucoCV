@@ -126,6 +126,12 @@ lane_path_node:
     path_step: 0.05
     fill_front: 0.60
     goal_min_forward: 0.20
+    # 직각 코너 (2026-12-24 bag: 같은 코너에서 두 번 '경로가 짧음 no_goal'). 목표까지가 corner_len 보다 짧으면
+    # 옆으로 corner_side 넘게 꺾인 칸도 목표로 보고, 못 본 곳에서는 corner_unseen 만 떨어지면 됨. corner_len 0 = 끔
+    corner_len: 0.60
+    corner_side: 0.25
+    corner_unseen: 0.06
+    goal_pass: 0.15                # 폭이 이 2 배(30 cm)보다 좁은 틈 너머는 목표로 안 봄 (더러워져 끊긴 선). 0 = 끔
     relax_target: 0.04
     path_rate: 5.0
     leak_frames: 5

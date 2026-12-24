@@ -60,6 +60,10 @@ class LanePathNode(Node):
             path_step=p('path_step', 0.05).value,
             fill_front=p('fill_front', 0.60).value,
             goal_min_forward=p('goal_min_forward', 0.20).value,
+            corner_len=p('corner_len', 0.60).value,
+            corner_side=p('corner_side', 0.25).value,
+            corner_unseen=p('corner_unseen', 0.06).value,
+            goal_pass=p('goal_pass', 0.15).value,
             relax_target=p('relax_target', 0.04).value,
             min_wall_cells=p('min_wall_cells', 0).value,
             footprint=self.fp)

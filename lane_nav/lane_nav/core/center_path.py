@@ -30,6 +30,15 @@ class PathParams:
     rear_gap: float = 0.02          # 뒤쪽 가상 벽: 로봇 뒤끝에서 이만큼 뒤
     rear_half: float = 1.00         # 뒤쪽 가상 벽 최대 반 길이 (양쪽 벽에 닿으면 거기서 멈춤)
     goal_min_forward: float = 0.20  # 목표 칸은 로봇 앞쪽 이 거리 이상 (base x)
+    # 직각 코너 규칙: 위 규칙으로 고른 목표까지가 corner_len 보다 짧으면 (앞이 막힘) 옆으로 꺾인 길도 목표로 본다.
+    # 목표는 앞 0.2 m 이상 + 벽 / 못 본 곳에서 d_goal_min 이상이라, 앞쪽 선까지 0.4 m 가 안 되면 고를 칸이 없어
+    # no_goal 로 멈췄다 (2026-12-24 bag, 같은 코너 2 번). 노란 선 정지 중(stop_line)에는 안 씀. 0 이면 끔
+    corner_len: float = 0.60
+    corner_side: float = 0.25       # 옆으로 이만큼 벗어난 칸만 (앞쪽 거리 goal_min_forward 는 안 봄)
+    corner_unseen: float = 0.06     # 못 본 곳에서는 이만큼만 떨어지면 됨 (벽에서는 d_goal_min 그대로)
+    # 목표까지 벽에서 이만큼 떨어진 칸만 밟고 갈 수 있어야 함 = 폭 2 배(30 cm)보다 좁은 틈 너머는 목표로 안 봄
+    # (바퀴 폭 42 cm). 더러워져 끊긴 앞쪽 선의 틈으로 목표가 나가 코너에서 곧장 가던 문제. 0 이면 끔
+    goal_pass: float = 0.15
     cost_uses_unknown: bool = True  # 식 (6) 의 D 대신 Db(벽 또는 못 본 칸까지 거리)
     start_stub: float = 0.15        # 로봇 방향으로 이만큼 곧게 나간 점에서 Dijkstra 시작 (출발 꺾임 방지)
     # 외형 보정 (명세에 없음): 외형-벽 여유가 relax_target 보다 작은 자세를 경로 법선 방향으로 밀어냄
@@ -235,6 +244,14 @@ def plan(walls, known, origin, res, pose, p: PathParams = None, stop_line=None):
     geo = dijkstra(g_len, directed=False, indices=seed)
     # 목표는 Db 기준: 시야 끝(못 본 곳)에서도 d_goal_min 떨어진 칸 → 안 보이는 선 쪽으로 치우친 목표를 피함
     cand = (Db[region] >= p.d_goal_min) & np.isfinite(geo)
+    reach = np.isfinite(geo)
+    if p.goal_pass > 0:
+        rs, cs = np.nonzero(region)
+        core = (region & (D >= p.goal_pass)).astype(np.uint8)
+        if core[rs[seed], cs[seed]]:                # 로봇이 벽에 붙어 있으면 이 검사는 못 함
+            _, cl = cv2.connectedComponents(core, connectivity=4)
+            reach &= (cl == cl[rs[seed], cs[seed]])[region]
+    cand &= reach
     # 목표는 로봇 앞쪽 칸만: 급한 코너에서는 지나온 차로가 뒤 가상 벽 옆으로 이어질 수 있어
     # "가장 먼 칸"이 뒤쪽이 되면 경로가 되돌아간다
     ii_r, jj_r = np.nonzero(region)
@@ -242,9 +259,16 @@ def plan(walls, known, origin, res, pose, p: PathParams = None, stop_line=None):
     cy = origin[1] + (ii_r + 0.5) * res - pose[1]
     fwd = cx * math.cos(pose[2]) + cy * math.sin(pose[2])
     cand &= fwd >= p.goal_min_forward
-    if not cand.any():
+    far = np.where(cand, geo, -1.0)
+    if stop_line is None and p.corner_len > 0 and far.max() < p.corner_len:
+        # 직각 코너: 출구가 옆에 있고 안쪽 모서리 옆은 아직 못 본 때. 더 먼 칸이 있을 때만 바뀐다
+        lat = np.abs(cy * math.cos(pose[2]) - cx * math.sin(pose[2]))
+        side = ((D[region] >= p.d_goal_min) & (Db[region] >= p.corner_unseen) & reach
+                & (lat >= p.corner_side))
+        far = np.maximum(far, np.where(side, geo, -1.0))
+    if far.max() < 0:
         return PathResult(False, 'no_goal', max_d=max_d, region=region)
-    goal = int(np.argmax(np.where(cand, geo, -1.0)))
+    goal = int(np.argmax(far))
 
     # 목표 → 로봇으로 거슬러 올라가기 (경로 칸 수만큼만 도는 반복, 칸 전체 반복 아님)
     nodes = [goal]
