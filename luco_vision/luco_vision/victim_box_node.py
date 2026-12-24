@@ -61,6 +61,8 @@ from std_srvs.srv import Trigger
 TASKS = ['ring', 'rot', 'qr', 'hazmat']
 NAME = {'ring': 'RING', 'rot': 'ROT', 'qr': 'QR', 'hazmat': 'HAZMAT'}
 
+NO_IMAGE_S = 5.0        # 활성인데 영상이 이만큼 안 오면 경고 (해상도 전환 중 1~3 초 끊기는 것은 정상)
+
 
 def tools_dir():
     """*_lib.py 가 있는 tools 폴더 (소스 → symlink-install, 아니면 share/luco_vision/tools)."""
@@ -276,7 +278,7 @@ class VisionNode(Node):
         self.io = [self.create_subscription(typ, self.input_topic(), self.on_image, self.qos)]
         self.running = True
         self.t_prev = None
-        self.t_open = time.monotonic()
+        self.t_open = self.t_rx = time.monotonic()
         self.size_ok = self.want_width <= 0
         self.worker = threading.Thread(target=self.work_loop, daemon=True)
         self.worker.start()
@@ -297,6 +299,7 @@ class VisionNode(Node):
 
     # ---------------- 영상 처리 ----------------
     def on_image(self, msg):
+        self.t_rx = time.monotonic()
         with self.frame_lock:
             self.frame = msg                # 처리가 느리면 중간 프레임은 버림 (항상 최신만)
         self.frame_evt.set()
@@ -625,6 +628,12 @@ class VisionNode(Node):
 
     def tick(self):
         """시작 요청 → configure / activate → 작업 시작, 시간 초과, 끝 처리 (라이프사이클 전환은 여기서만)."""
+        if self.lc_state == 'active' and self.io and time.monotonic() - self.t_rx > NO_IMAGE_S:
+            self.get_logger().warn(
+                f'영상이 안 옴: {self.input_topic()} ({time.monotonic() - self.t_rx:.0f}s)',
+                throttle_duration_sec=5.0)
+            if self.job is not None and self.finish_req is None:
+                self.status(f'running: {",".join(self.job["missions"])} (영상 없음, 카메라 확인)')
         if self.pending_start is not None:
             missions, self.pending_start = self.pending_start, None
             self.finish_req = None

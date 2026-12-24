@@ -15,8 +15,12 @@ realsense2_camera 의 enable_depth 는 실행 중에 바꿀 수 있는 파라미
 컬러 해상도 (2026-12-24, 원형 표적의 안쪽 링까지 읽으려고):
   wrist 카메라 ← /victim_box_node 가 active 인 동안만 1920x1080x15, 아니면 off_delay 초 뒤 원래 해상도로.
   원래 해상도 = 올리기 전에 카메라에서 읽은 값 (이 노드가 올려 둔 채 다시 켜졌으면 <cam>.color_base).
-  realsense2_camera 는 rgb_camera.color_profile 을 바꾼 뒤 컬러를 껐다 켜야 적용됨 → 전환할 때 컬러 영상이
-  1~3 초 끊김. 지원 안 하는 값(USB 2 연결 등)은 드라이버가 되돌리므로, 다시 읽어 확인한 뒤에만 껐다 켬.
+  rgb_camera.color_profile 을 바꾼 뒤 enable_color=true 를 '한 번만' 보냄 → 드라이버가 컬러를 멈췄다가 새
+  해상도로 다시 켬 (영상이 1~3 초 끊김). enable_color 를 false → true 로 잇달아 보내면 안 됨: 드라이버의 스트림
+  갱신 스레드(_profile_changes_mutex 를 잡고 파라미터 선언)와 파라미터 콜백이 서로 기다려 카메라 노드가 영영
+  멈춤 (2026-12-24 실차). 같은 이유로 갱신을 일으키는 설정(깊이 포함) 사이는 QUIET_S 이상 띄움.
+  지원 안 하는 값(USB 2 연결 등)은 드라이버가 되돌리므로, 다시 읽어 확인한 뒤에만 켬. 켠 뒤 camera_info 로
+  새 해상도 영상이 오는지 보고, VERIFY_S 안에 안 오면 원래 해상도로 되돌림 (이번 활성 동안은 다시 안 올림).
   끄려면 -p wrist.color_high:="''"
 
 사용 노드 상태는 각 노드의 ~/transition_event (rclpy 라이프사이클 노드가 자동으로 냄) 로 바로 알고,
@@ -39,7 +43,8 @@ from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
 from rcl_interfaces.srv import GetParameters, SetParameters
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+from sensor_msgs.msg import CameraInfo
 from std_msgs.msg import String
 
 DEFAULT_STATUS_USERS = {
@@ -53,6 +58,8 @@ DEFAULT_COLOR = {
 }
 COLOR_PARAM = 'rgb_camera.color_profile'
 COLOR_CHECK_S = 0.5         # 프로파일을 넣은 뒤 드라이버가 되돌렸는지 읽어 보기까지
+QUIET_S = 4.0               # 스트림 갱신을 일으키는 설정 사이 최소 간격 (드라이버 교착 방지)
+VERIFY_S = 7.0              # 컬러를 다시 켠 뒤 새 해상도 영상을 기다리는 시간
 COLOR_TIMEOUT_S = 10.0      # 전환 중 카메라가 응답이 없으면 포기하고 다시 시도
 DEFAULT_USERS = {
     'head': ('/head/camera', ['/box_pose_node', '/lane_grid_node']),
@@ -109,6 +116,7 @@ class DepthSwitch(Node):
                 'get': self.create_client(GetParameters, f'{node}/get_parameters'),
                 'set': self.create_client(SetParameters, f'{node}/set_parameters'),
                 'busy': False,
+                'quiet_until': 0.0,         # 이 시각까지 스트림 갱신을 일으키는 설정을 안 보냄
             }
             c_users, high, base = DEFAULT_COLOR.get(cam, ([''], '', ''))
             c_users = [u.rstrip('/') for u in
@@ -120,8 +128,13 @@ class DepthSwitch(Node):
                 'color_off_since': time.monotonic(),
                 'color_seq': None,          # 전환 중이면 {'target', 't0'}
                 'color_dirty': False,       # 프로파일을 바꿨는데 컬러를 아직 다시 안 켬
-                'rejected': None,           # 카메라가 거절한 프로파일 (계속 다시 시도하지 않게)
+                'rejected': None,           # 거절됐거나 영상이 안 나온 프로파일 (계속 다시 시도하지 않게)
+                'verify': None,             # 영상 확인 중이면 {'target', 't0'}
             })
+            if self.cams[cam]['color_users']:
+                self.create_subscription(CameraInfo, f'{node}/color/camera_info',
+                                         lambda msg, c=cam: self.on_info(c, msg),
+                                         qos_profile_sensor_data)
             for user in users + self.cams[cam]['color_users']:
                 if user in self.states:
                     continue
@@ -206,9 +219,12 @@ class DepthSwitch(Node):
         future.add_done_callback(done)
 
     def set_depth(self, name, cam, on):
-        if cam['busy'] or not cam['set'].service_is_ready():
-            return
+        now = time.monotonic()
+        if (cam['busy'] or cam['color_seq'] is not None or now < cam['quiet_until']
+                or not cam['set'].service_is_ready()):
+            return                          # 다음 tick 에 다시
         cam['busy'] = True
+        cam['quiet_until'] = now + QUIET_S
         value = ParameterValue(type=ParameterType.PARAMETER_BOOL, bool_value=on)
         future = cam['set'].call_async(SetParameters.Request(
             parameters=[Parameter(name='enable_depth', value=value)]))
@@ -253,6 +269,15 @@ class DepthSwitch(Node):
                   lambda res: done(res is not None and bool(res.results)
                                    and res.results[0].successful))
 
+    def on_info(self, name, msg):
+        """컬러를 다시 켠 뒤 새 해상도 영상이 오는지 확인."""
+        cam = self.cams[name]
+        v = cam['verify']
+        if v is not None and v['target'].startswith(f'{msg.width}x{msg.height}x'):
+            cam['verify'] = None
+            self.get_logger().info(f'{name} 컬러 {msg.width}x{msg.height} 영상 확인 '
+                                   f'({time.monotonic() - v["t0"]:.1f}s)')
+
     def read_color(self, name, cam):
         """지금 프로파일을 읽어, 사용 노드 상태에 맞는 것과 다르면 전환 시작."""
         seq = cam['color_seq']
@@ -261,6 +286,21 @@ class DepthSwitch(Node):
                 return
             self.get_logger().warning(f'{name} 컬러 해상도 전환 응답 없음, 다시 시도')
             cam['color_seq'] = None
+        now = time.monotonic()
+        v = cam['verify']
+        if v is not None:
+            if now - v['t0'] < VERIFY_S:
+                return
+            cam['verify'] = None
+            if v['target'] == cam['high']:
+                cam['rejected'] = cam['high']       # on_color 가 원래 해상도로 되돌림
+                self.get_logger().warning(f'{name} 컬러 {v["target"]} 영상이 {VERIFY_S:.0f}s 동안 안 옴 '
+                                          '→ 원래 해상도로 (USB 3 연결 / 대역폭 확인)')
+            else:
+                self.get_logger().error(f'{name} 컬러 {v["target"]} 영상이 안 옴 '
+                                        '→ 카메라 노드를 다시 켤 것')
+        if cam['busy'] or now < cam['quiet_until']:
+            return
         if cam['color_dirty']:              # 전환하다 만 것부터 (컬러가 꺼져 있을 수 있음)
             self.start_color(name, cam)
             return
@@ -283,13 +323,13 @@ class DepthSwitch(Node):
         want = want_depth(len(active), cam['color_off_since'], now, self.off_delay)
         if want is None:
             return
-        target = cam['high'] if want else cam['base']
-        if not target or target == profile or target == cam['rejected']:
+        target = cam['high'] if want and cam['rejected'] != cam['high'] else cam['base']
+        if not target or target == profile:
             return
         self.switch_color(name, cam, target)
 
     def switch_color(self, name, cam, target):
-        """프로파일 설정 → 받아들였는지 확인 → 컬러 껐다 켜기 (그래야 적용됨)."""
+        """프로파일 설정 → 받아들였는지 확인 → enable_color=true 한 번 (드라이버가 다시 켬)."""
         seq = cam['color_seq'] = {'target': target, 't0': time.monotonic()}
 
         def live():                         # 시간 초과로 버린 전환의 늦은 응답은 무시
@@ -322,15 +362,12 @@ class DepthSwitch(Node):
                 cam['rejected'], cam['color_dirty'] = target, False
                 fail(f'카메라가 지원하지 않음 ({profile} 그대로, USB 3 연결인지 확인)')
             else:
-                self.set_param(cam, 'enable_color', False, on_stopped)
-
-        def on_stopped(ok):
-            if live():
                 self.start_color(name, cam)
 
         self.set_param(cam, COLOR_PARAM, target, on_set)
 
     def start_color(self, name, cam):
+        """enable_color=true: 이미 true 여도 드라이버가 바뀐 프로파일을 보고 멈췄다 다시 켬. false 는 안 보냄."""
         seq = cam['color_seq'] = cam['color_seq'] or {'target': None, 't0': time.monotonic()}
 
         def done(ok):
@@ -339,9 +376,12 @@ class DepthSwitch(Node):
             cam['color_seq'] = None
             if ok:
                 cam['color_dirty'] = False
+                if seq['target']:
+                    cam['verify'] = {'target': seq['target'], 't0': time.monotonic()}
                 self.get_logger().info(f'{name} 컬러 해상도 {seq["target"] or "다시 켬"}')
             else:
                 self.get_logger().warning(f'{name} 컬러 다시 켜기 실패, 다시 시도')
+        cam['quiet_until'] = time.monotonic() + QUIET_S
         self.set_param(cam, 'enable_color', True, done)
 
 
