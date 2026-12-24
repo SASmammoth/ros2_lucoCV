@@ -44,7 +44,7 @@
     # 104 = controller patience exceeded (MPPI 가 갈 궤적을 못 찾음, 차선 지도 모드 빠듯한 구간)
     rescan_codes: [104]
     rescan_max: 2
-    rescan_wait: 6.0
+    rescan_wait: 5.0
     rescan_hold_timeout: 30.0         # 12-21 40 -> 120 -> 60 -> 30. MPPI 모드면 넘었을 때 실패 대신 아래 RPP 로 잠깐
     # MPPI 가 104 로 rescan_hold_timeout 넘게 막히면 RPP 제어기를 켜고 rpp_assist_time 동안 RPP 로 경로를 따라간 뒤
     # MPPI 로 돌아옴 (막힘 시간 처음부터). 한 주행에 rpp_assist_max 번까지, 넘으면 실패

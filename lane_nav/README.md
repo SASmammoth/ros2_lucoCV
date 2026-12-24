@@ -15,12 +15,12 @@
 ## 로봇 구성 (팀원 코드 기준, 2026-12-15)
 
 - 정면 = 카메라 쪽 = `base_front` (+x). `front_drive` 가 `base_footprint` 를 yaw 180° 로 발행.
-- 헤드 D435: 바닥에서 약 0.28 m, **피치 45°**, 컬러 **848x480** (16:9, 가로 화각 69°) + 정렬 깊이.
-  바닥은 로봇 중심에서 약 0.43 ~ 0.93 m 보인다 (화면 전체가 바닥 → `roi_top_ratio: 0`).
+- 헤드 D435: 바닥에서 약 0.28 m, **피치 40°** (2026-12-24, 예전 45°), 컬러 **848x480** (16:9, 가로 화각 69°) + 정렬 깊이.
+  바닥은 로봇 중심에서 약 0.46 ~ 1.20 m 보인다 (화면 전체가 바닥 → `roi_top_ratio: 0`).
 - 카메라 TF: realsense frame_id 는 URDF 와 안 이어짐 → URDF `head_camera_optical_frame` + 렌즈 오프셋(`camera_offset`).
   pan 관절 각도는 `pan_node`(또는 `pan_state_node`, luco_vision)가 발행해야 TF 가 이어진다.
 - 외형: 대회 기준 "바퀴가 선에 닿으면" → 바퀴 외형 0.584 x 0.424 m (`core/footprint.py`).
-- 카메라 pan: `pan_node` 가 가운데 기준 ±70° 로 자름 (모터 Position Limit 도 같은 값). `lane_path_node` 가 경로 1 m 앞 점 쪽을
+- 카메라 pan: `pan_node` 가 가운데 기준 ±55° 로 자름 (모터 Position Limit 도 같은 값). `lane_path_node` 가 경로 1 m 앞 점 쪽을
   `/lane/pan_target` 으로 30 Hz (`pan_hz`, 경로는 5 Hz 그대로) 로 보냄 (135° 코너에서 다음 차로를 보려면 필요, sim_track). U2D2 는 한 프로그램만 쓸 수 있음.
 
 ## 2단계 실행 (로봇 PC 명령은 직접 실행)
@@ -168,7 +168,7 @@ ros2 topic echo /camera_calib/status
 - 처음엔 저속 (0.15 m/s). 조이스틱을 손에 쥐고 시작: 스틱을 움직이면 항상 조이스틱이 우선 (`drive_guard`).
 - 충돌 방지 (4-2, 실제 물체만. 차선은 경로가 피함):
   - 헤드 깊이: `lane_grid_node` 가 바닥 위 6 cm ~ 70 cm 점을 `/lane/obstacles` 로 (몸체 상자 안 제외).
-    카메라가 45° 아래를 봐서 로봇 중심 약 0.43 ~ 0.7 m 앞 물체의 아랫부분만 보인다.
+    카메라가 40° 아래를 봐서 로봇 중심 약 0.46 ~ 0.9 m 앞 물체의 아랫부분만 보인다.
   - 라이다: **기본으로 안 씀** (`use_lidar` 기본 `false`). 켜면(`use_lidar:=true`, bringup `with_nav:=true` 필요)
     팀 `/fastlio2/body_cloud_nav` 를 옆 · 뒤 감시에 쓴다 (카메라 쪽 약 60° 는 팔에 가려 안 보임).
     2026-12-16 bag: FAST-LIO 가 밀려 점군이 1 초 넘게 늦으면 collision_monitor 가 `invalid source` 로 멈춤
@@ -177,7 +177,7 @@ ros2 topic echo /camera_calib/status
     같으면 감속 · 정지. 막히면 `lane_drive` 는 `stopped:` 로 기다리고, 15 초 넘게 막히면 `failed`.
   - bag + 가짜 고정 장애물: 로봇 앞면 약 15 cm 앞에서 정지, 지나간 뒤 다시 출발.
 - 제어기가 error_code 104(갈 수 있는 궤적 없음, 주로 MPPI 차선 지도 모드 코너)로 멈추면 `lane_drive` 가
-  `lane_path_node` `~/scan` 으로 카메라 팬을 좌우 끝까지 한 번 훑게 하고(약 5.5 초) 다시 출발한다 (막힐 때마다 2 번까지,
+  `lane_path_node` `~/scan` 으로 카메라 팬을 좌우 끝까지 한 번 훑게 하고(약 4.5 초) 다시 출발한다 (막힐 때마다 2 번까지,
   `lane_drive.yaml` `rescan_codes` / `rescan_max` / `rescan_wait`, `lane_nav.yaml` `pan_rescan_time`).
   훑는 동안 지나온 차로 중심선을 따라 `backup_dist`(10 cm) 후진: 주행 중 모아 둔 중심선 점(`/lane/path` 의 0.4 m 앞 점)
   중 로봇 뒤쪽 점을 `lane_drive` 가 직접 따라감 (0.17 m/s, 차로 방향 + 중심선 쪽으로 최대 0.25 rad/s 만 돎 — 크게 돌면
@@ -301,8 +301,8 @@ python3 tools/sim_track.py --noise --runs 20      # 폐루프 시뮬레이션, �
 | 경로 | 가운데 + 가우시안 | + 시작 방향 고정, 외형 보정 | 출발 꺾임, 긴 직사각형이 커브에서 모서리를 깎음 |
 | 노란 선 확정 뒤 | — | 정지 평면 + 바퀴 앞끝 너머 칸은 채우지 않음. 정지는 바퀴 뒤끝이 선을 `finish_gap` 넘은 곳 | 멀리 보는 각도에서 노란 선 너머로 샘 |
 | 노란 선 너머 | — | 선 양끝에서 앞으로 가상 벽 (`finish_walls`, `/lane_grid` 에만 겹침) | 선 너머가 넓은 바닥이면 leak 으로 멈추고 목표가 옆으로 빠짐 |
-| `roi_top_ratio` | 0.3 | 0 | 피치 45° 는 화면 전체가 바닥, 0.3 이면 양쪽 선이 잘림 |
+| `roi_top_ratio` | 0.3 | 0 | 피치 40° 는 화면 전체가 바닥, 0.3 이면 양쪽 선이 잘림 |
 | 영상 구독 QoS | sensor_data | reliable | realsense 발행과 같게, best effort 로는 큰 영상이 안 넘어옴 |
-| 카메라 pan | — | 경로 1 m 앞 쪽으로 돌림 (`pan_node`, ±70°) | 135° 코너에서 다음 차로가 화각 밖 |
+| 카메라 pan | — | 경로 1 m 앞 쪽으로 돌림 (`pan_node`, ±55°) | 135° 코너에서 다음 차로가 화각 밖 |
 | 정지 판정 | — | 남은 경로 < `finish_tol` (5 cm) 이면 DONE | 정지 평면 직전에 멈추면 FINISH 에 머묾 |
 | 제어 | MPPI | Nav2 RPP (4단계) | NUC 에서 MPPI 가 10 Hz 도 안 나옴 (팀원 기록) |

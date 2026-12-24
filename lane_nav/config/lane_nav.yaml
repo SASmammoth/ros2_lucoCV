@@ -26,7 +26,7 @@ lane_grid_node:
     # 검출 — D435 영상으로 다시 잴 것 (ros2 run lane_nav hsv_probe)
     # 검출 값(HSV, top-hat, min_px_area, max_line_width, min_blob_area)은 실행 중에 바뀜:
     #   ros2 param set /lane_grid_node white_v_min 200   (yaml 에는 저장 안 됨, 정한 값은 여기에 옮길 것)
-    roi_top_ratio: 0.0              # 피치 45°: 화면 전체가 바닥 (지평선 없음). 명세 0.3 은 양쪽 선을 잘라 냄
+    roi_top_ratio: 0.0              # 피치 40°: 화면 전체가 바닥 (지평선 없음). 명세 0.3 은 양쪽 선을 잘라 냄
     white_s_max: 55                 # 2026-12-17 hsv_probe (D435). 이전 60
     white_v_min: 210                # 2026-12-17 hsv_probe (D435). 이전 180 (2026-12-15, 자동 노출)
     yellow_h: [20, 35]
@@ -64,7 +64,7 @@ lane_grid_node:
     obstacle_body_box: [-0.36, 0.42, -0.28, 0.28]   # base_front 몸체 상자 + 여유 (카메라에 보이는 자기 몸 제외)
 
     # 투영
-    d_min: 0.3                      # 피치 45°: 바닥은 로봇 중심에서 약 0.43 ~ 0.93 m 보임
+    d_min: 0.3                      # 피치 40°: 바닥은 로봇 중심에서 약 0.46 ~ 1.20 m 보임
     d_max: 2.0
     h_tol0: 0.03
     h_tol1: 0.01
@@ -135,14 +135,14 @@ lane_path_node:
     recover_frames: 10
     finish_gap: 0.20               # 노란 선 너머 정지 여유 (바퀴 뒤끝이 선을 이만큼 넘어서 멈춤)
     finish_tol: 0.05               # 남은 경로가 이보다 짧으면 도착 (DONE)
-    # 카메라 pan (pan_node 가 /lane/pan_target 을 받음). 제한 ±70° 끝까지 씀 (2026-12-23 ±43 -> ±55 -> ±70, 팬 축 30 mm 앞으로:
+    # 카메라 pan (pan_node 가 /lane/pan_target 을 받음). 제한 ±55° 끝까지 씀 (2026-12-23 ±43 -> ±55 -> ±70, 12-24 카메라 피치 40° 로 바꾸며 ±55:
     # 직각 코너 출구가 시야 밖이라 멈춤. 12-23 bag 계산으로 약 52° 부터 출구 경로가 나옴)
     pan_enable: true
     pan_hz: 30.0                   # 팬 목표 계산 / 발행 주기 (경로는 path_rate 그대로). 5 Hz 계단이면 팬이 더 늦음
     pan_look: 1.0
-    pan_limit_deg: 70.0
+    pan_limit_deg: 55.0
     pan_sign: 1.0                  # camera_pan_joint 는 위에서 볼 때 반시계 방향 + (2026-12-18 URDF 축 0 0 1, 예전 -1)
-    pan_xy: [0.298, 0.008]         # TF 를 못 받을 때 pan 축 위치 (base_front)
+    pan_xy: [0.268, 0.008]         # TF 를 못 받을 때 pan 축 위치 (base_front)
     # 2026-12-16 bag: 코너에서 짧은 경로로 목표가 +43 → -43° 로 뒤집히고, STOP 에서 가운데로 돌아가 출구를 다시 못 봄
     pan_min_path: 0.4              # 이 길이 이상인 경로로만 팬 목표를 바꿈 (STOP 중에는 마지막 목표 유지)
     pan_rate_deg: 90.0             # 팬 목표 변화 속도 제한 (deg/s)
