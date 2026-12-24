@@ -48,7 +48,7 @@
     LaneFollow:
       plugin: "nav2_mppi_controller::MPPIController"
       motion_model: "DiffDrive"
-      time_steps: 14                    # 14 x 0.1 = 1.4 초 앞 (0.4 m/s 면 0.56 m). 12-24 20 -> 14: 2 초면 보이는 경로
+      time_steps: 14                    # 14 x 0.1 = 1.4 초 앞 (0.45 m/s 면 0.63 m). 12-24 20 -> 14: 2 초면 보이는 경로
                                         # (0.7 ~ 0.9 m) 끝을 안 넘으려고 느려짐 (시뮬 평균 0.30 -> 0.36 m/s). 코너에서 끼면 16 ~ 17
       model_dt: 0.1
       batch_size: 3000                  # 12-21: 1000 -> 2000 -> 3000 (실차: 웬만한 빠듯한 구간 통과. 10 Hz 경고 보면 줄임)
@@ -57,7 +57,7 @@
       vy_std: 0.0
       wz_std: 0.3                       # 12-21 0.4 -> 0.3: 회전 잡음을 줄여 모서리가 선으로 덜 쓸리게
       vx_max: 0.1                       # 앞(라이다 쪽)은 작은 보정만
-      vx_min: -0.4                      # 뒤(카메라 쪽) = 실제 주행 방향, RPP desired_linear_vel 0.4 와 같게
+      vx_min: -0.45                     # 뒤(카메라 쪽) = 실제 주행 방향. 12-24 -0.4 -> -0.45 (RPP desired_linear_vel 은 0.4)
       vy_max: 0.0
       wz_max: 1.0
       ax_max: 1.0
@@ -72,7 +72,7 @@
       # 고를 게 없음 -> 'Controller patience exceeded'(104). 실패하면 새로 뽑아 다시 (평소 계산량은 그대로).
       # 시뮬(90°, 안쪽 반경 0.4): 1 -> 통과 2/4, 3 -> 5/6 (바퀴~선 +0.8~2.1 cm). 궤적 2000 개면 5/5 지만 계산 2 배
       retry_attempt_limit: 3
-      prune_distance: 1.2               # 1.4 초 x 0.4 m/s 보다 길게
+      prune_distance: 1.2               # 1.4 초 x 0.45 m/s 보다 길게
       transform_tolerance: 0.3
       enforce_path_inversion: false
       critics: ["ConstraintCritic", "CostCritic", "GoalCritic", "PathAlignCritic",

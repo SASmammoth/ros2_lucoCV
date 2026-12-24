@@ -189,7 +189,7 @@ ros2 topic echo /camera_calib/status
 - RPP 모드 회전 감속 (`turn_slow`, 12-23): `/lane/path` 가 15° 넘게 꺾이면 줄이기 시작해 40° 이상이면 50 %(0.2 m/s).
   `lane_drive` 가 `/lane/speed_limit`(nav2_msgs/SpeedLimit, %)으로 보냄. MPPI 모드와 아래 2 초 RPP 에는 안 씀.
   lookahead 도 속도에 비례해 곡선에서 0.35 -> 0.25 m 로 짧아짐 (`nav2_rpp.yaml` `use_velocity_scaled_lookahead_dist`).
-- MPPI 모드에서 104 막힘이 `rpp_assist_after`(10 초, 12-24 30 에서 줄임)를 넘으면 RPP 제어기를 켜고 `rpp_assist_time`(2 초)
+- MPPI 모드에서 104 막힘이 `rpp_assist_after`(5 초, 12-24 30 -> 10 -> 5)를 넘으면 RPP 제어기를 켜고 `rpp_assist_time`(2 초)
   동안 RPP 로 경로를 따라간 뒤 MPPI 로 돌아옴 (막힘 시간 처음부터). 한 주행에 `rpp_assist_max`(3) 번까지,
   다 쓴 뒤에는 `rescan_hold_timeout`(30 초)을 넘으면 실패.
 - 격자 / 경로 좌표: `lane_nav.launch.py` / `lane_stack.launch.py` 기본 `odom_frame` = `lio_world` (빈 값도) → FAST-LIO

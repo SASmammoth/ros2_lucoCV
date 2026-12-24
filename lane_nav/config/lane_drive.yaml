@@ -48,7 +48,7 @@
     rescan_hold_timeout: 30.0         # 12-21 40 -> 120 -> 60 -> 30. MPPI 모드는 그 전에 아래 RPP 로 잠깐
     # MPPI 가 104 로 rpp_assist_after 넘게 막히면 RPP 제어기를 켜고 rpp_assist_time 동안 RPP 로 경로를 따라간 뒤
     # MPPI 로 돌아옴 (막힘 시간 처음부터). 한 주행에 rpp_assist_max 번까지, 다 쓴 뒤에는 rescan_hold_timeout 넘으면 실패
-    rpp_assist_after: 10.0            # 12-24 30 -> 10 (예전에는 rescan_hold_timeout 을 같이 씀)
+    rpp_assist_after: 5.0             # 12-24 30 -> 10 -> 5 (예전에는 rescan_hold_timeout 을 같이 씀)
     rpp_assist_time: 2.0              # 12-21 1 -> 2 (1 초는 너무 짧음, 실차)
     rpp_assist_max: 3
     # 위와 같이 끼면(104) 지나온 차로 중심선을 따라 backup_dist 만큼 후진 (lane_drive 가 직접 pure pursuit,

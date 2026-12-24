@@ -34,7 +34,7 @@
     보내 제어기가 계속 시도함 (MPPI 는 매번 궤적을 새로 뽑아서 계속 시도하면 결국 지나가는 경우가 많음, 실차 12-21).
     훑기는 한 번 막힐 때 rescan_max 번까지, 훑는 중(rescan_wait)에는 다시 부르지 않음.
     이 코드의 막힘은 rescan_hold_timeout(30 초), 그 밖은 hold_timeout(15 초) 넘으면 실패.
-    단 MPPI 모드에서 104 막힘이 rpp_assist_after(10 초)를 넘으면 RPP 로 잠깐 (rpp_assist_time 2 초):
+    단 MPPI 모드에서 104 막힘이 rpp_assist_after(5 초)를 넘으면 RPP 로 잠깐 (rpp_assist_time 2 초):
       RPP 제어기도 활성 -> 같은 경로를 RPP 로 rpp_assist_time 동안 -> RPP 목표 취소(정지) -> 0.2 초 뒤 MPPI 로
       다시 목표, RPP 는 비활성. 막힘 시간 처음부터.
       RPP 는 차선 지도를 안 보고 경로만 따라가서 빠듯한 구간을 지나감. 한 주행에 rpp_assist_max 번까지,
@@ -199,7 +199,7 @@ class LaneDrive(Node):
         self.path_scan = self.create_client(Trigger, f'/{self.path_node}/scan')
         self.rescans = 0                # 지금 막힘에서 훑은 횟수
         # MPPI 가 104 로 오래 막히면 RPP 로 잠깐 (위 docstring)
-        self.assist_after = p('rpp_assist_after', 10.0).value
+        self.assist_after = p('rpp_assist_after', 5.0).value
         self.assist_time = p('rpp_assist_time', 2.0).value
         self.assist_max = p('rpp_assist_max', 3).value
         self.assist = None              # None / 'activating' / 'driving'
