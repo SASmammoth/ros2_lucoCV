@@ -48,7 +48,8 @@
     LaneFollow:
       plugin: "nav2_mppi_controller::MPPIController"
       motion_model: "DiffDrive"
-      time_steps: 20                    # 20 x 0.1 = 2 초 앞 (0.4 m/s 면 0.8 m, 카메라가 보는 끝 ~0.93 m)
+      time_steps: 14                    # 14 x 0.1 = 1.4 초 앞 (0.4 m/s 면 0.56 m). 12-24 20 -> 14: 2 초면 보이는 경로
+                                        # (0.7 ~ 0.9 m) 끝을 안 넘으려고 느려짐 (시뮬 평균 0.30 -> 0.36 m/s). 코너에서 끼면 16 ~ 17
       model_dt: 0.1
       batch_size: 3000                  # 12-21: 1000 -> 2000 -> 3000 (실차: 웬만한 빠듯한 구간 통과. 10 Hz 경고 보면 줄임)
       iteration_count: 1
@@ -71,7 +72,7 @@
       # 고를 게 없음 -> 'Controller patience exceeded'(104). 실패하면 새로 뽑아 다시 (평소 계산량은 그대로).
       # 시뮬(90°, 안쪽 반경 0.4): 1 -> 통과 2/4, 3 -> 5/6 (바퀴~선 +0.8~2.1 cm). 궤적 2000 개면 5/5 지만 계산 2 배
       retry_attempt_limit: 3
-      prune_distance: 1.2               # 2 초 x 0.4 m/s 보다 길게
+      prune_distance: 1.2               # 1.4 초 x 0.4 m/s 보다 길게
       transform_tolerance: 0.3
       enforce_path_inversion: false
       critics: ["ConstraintCritic", "CostCritic", "GoalCritic", "PathAlignCritic",
@@ -105,7 +106,7 @@
         cost_power: 1
         cost_weight: 80.0                 # 기본 14. 12-21 50 -> 80 (중심 추종 강화, nav2_mppi.yaml 25)
         max_path_occupancy_ratio: 0.05
-        trajectory_point_step: 1          # 기본 4 (궤적 20 단계뿐이라 모든 점)
+        trajectory_point_step: 1          # 기본 4 (궤적 14 단계뿐이라 모든 점)
         threshold_to_consider: 0.3
         offset_from_furthest: 4           # 기본 20 (위 설명)
         use_path_orientations: true     # 경로 자세(뒤집힌 yaw)까지 맞춤 -> 후진
