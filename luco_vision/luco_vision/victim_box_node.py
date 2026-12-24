@@ -140,7 +140,7 @@ class VisionNode(Node):
             vote=p('vote', 15).value,
             skip=p('skip', 1.0).value,
             stop_deg=p('stop_deg', 10.0).value,
-            max_t=p('max_t', 30.0).value,
+            max_t=p('max_t', 60.0).value,
         )
         # 작업(태스크 플래너) 확정 기준
         self.ring_ratio = p('ring_ratio', 0.6).value

@@ -24,7 +24,7 @@ victim_box_node:
     vote: 15                     # 원형 표적 / 하즈맷 다수결 프레임 수
     skip: 1.0                    # 회전: 첫 탐지 후 버릴 시간 (s)
     stop_deg: 10.0               # 회전: 이만큼 돌면 판정
-    max_t: 30.0                  # 회전: 시간 제한 (s)
+    max_t: 60.0                  # 회전: 시간 제한 (s)
 
     # 작업 (태스크 플래너 /victim_box/start) 확정 기준
     ring_ratio: 0.6              # 원형 표적: level 마다 최소 득표율
