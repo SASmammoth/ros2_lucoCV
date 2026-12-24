@@ -7,7 +7,8 @@
 손목 카메라도 팀원 설정(컬러 640x480x15)으로 같이 띄운다 (GUI 영상 유지). 끄려면 wrist:=false.
 깊이 켜고 끄기: depth_switch_node(luco_vision) 가 깊이를 쓰는 라이프사이클 노드가 active 일 때만 켬
   헤드 ← lane_grid_node(2D 주행), box_pose_node / 손목(/camera/camera) ← box_pose_node.
-  depth_switch:=false 면 예전처럼 헤드 깊이 항상 켬, 손목 깊이 끔.
+  같은 노드가 victim_box_node 가 active 인 동안만 손목 컬러를 1920x1080 으로 올림 (끝나면 640x480 으로).
+  depth_switch:=false 면 (손목 해상도 전환도 없음) 예전처럼 헤드 깊이 항상 켬, 손목 깊이 끔.
 카메라 TF: 드라이버 프레임(head_d435_*, wrist_d435_*)을 URDF head_camera_link / wrist_camera_link 에
 정적 TF 로 붙인다 (luco_vision/camera_frames.py). 영상 frame_id 로 base_link 까지 이어짐.
 카메라 노출 / 화이트밸런스 고정: auto_exposure:=false exposure:=<값> gain:=<값> auto_wb:=false white_balance:=<값>

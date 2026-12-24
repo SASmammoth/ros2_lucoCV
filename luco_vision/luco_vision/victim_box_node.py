@@ -117,6 +117,10 @@ class VisionNode(Node):
         self.compressed = p('compressed', False).value     # true: <image_topic>/compressed 구독
         self.qos = (QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE)
                     if p('qos_reliable', True).value else qos_profile_sensor_data)
+        # 활성화 뒤 카메라가 고해상도로 바뀔 때까지 (depth_switch_node 가 올림) 낮은 해상도 영상은 안 씀.
+        # 섞이면 다수결 · 회전 추적이 틀어짐. 시간이 지나도 안 바뀌면 경고하고 그 해상도로 진행
+        self.want_width = p('want_width', 0).value         # 0 = 안 기다림
+        self.want_width_wait = p('want_width_wait', 8.0).value
         # 모델 / 판정 (all_live.py 옵션과 같은 이름 · 기본값)
         self.missions = [m for m in p('missions', TASKS).value if m in TASKS]
         self.args = SimpleNamespace(
@@ -272,6 +276,8 @@ class VisionNode(Node):
         self.io = [self.create_subscription(typ, self.input_topic(), self.on_image, self.qos)]
         self.running = True
         self.t_prev = None
+        self.t_open = time.monotonic()
+        self.size_ok = self.want_width <= 0
         self.worker = threading.Thread(target=self.work_loop, daemon=True)
         self.worker.start()
 
@@ -312,6 +318,8 @@ class VisionNode(Node):
             except ValueError as e:
                 self.get_logger().error(str(e), throttle_duration_sec=5.0)
                 continue
+            if not self.size_ok and not self.check_size(img):
+                continue
             st = msg.header.stamp
             t = st.sec + st.nanosec * 1e-9 if st.sec else time.time()
             try:
@@ -327,6 +335,20 @@ class VisionNode(Node):
             if self.t_prev is not None:
                 self.fps = 0.8 * self.fps + 0.2 / max(t - self.t_prev, 1e-6)
             self.t_prev = t
+
+    def check_size(self, img):
+        """활성화 뒤 첫 판정 전: 영상이 want_width 이상이거나 기다릴 만큼 기다렸으면 True."""
+        h, w = img.shape[:2]
+        if w >= self.want_width:
+            self.get_logger().info(f'영상 {w}x{h}, 판정 시작')
+        elif time.monotonic() - self.t_open < self.want_width_wait:
+            return False
+        else:
+            self.get_logger().warn(
+                f'영상이 {w}x{h} 그대로 ({self.want_width_wait:.0f}s 기다림, 바란 폭 {self.want_width}) '
+                '→ 이 해상도로 진행. depth_switch_node 가 떠 있는지, 카메라가 USB 3 인지 확인')
+        self.size_ok = True
+        return True
 
     # ---------------- 확정 판단 ----------------
     def confirmed(self, m):

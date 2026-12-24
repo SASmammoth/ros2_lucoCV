@@ -5,6 +5,9 @@ victim_box_node:
     image_topic: /camera/camera/color/image_raw
     compressed: false            # true: <image_topic>/compressed (와이파이 너머로 받을 때)
     qos_reliable: true
+    # 활성화되면 depth_switch_node 가 손목 카메라를 1920x1080 으로 올림. 그때까지 낮은 해상도 영상은 버림
+    want_width: 1920             # 0 = 안 기다림 (헤드 카메라 / 웹캠 / bag 으로 돌릴 때)
+    want_width_wait: 8.0         # 이만큼 기다려도 안 바뀌면 경고하고 그대로 진행 (s)
 
     # 불러올 모델 / 켤 미션 (all_live --only)
     missions: [ring, rot, qr, hazmat]

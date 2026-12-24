@@ -101,6 +101,10 @@ ros2 launch luco_vision victim_box.launch.py missions:=ring,qr image_topic:=/hea
   큰 칸 `VIEW` → `VISION`, `AUTO`면 노드가 active일 때 자동으로 바뀜. `show:=true`면 그 PC에 cv2 창도.
 - 결과: 노드 로그 (`RING 확정: L1:U L2:UL L3:R` 등), `/victim_box/result` (한 줄), 모니터 로그 칸.
 - 파라미터: `config/victim_box.yaml` (all_live 옵션과 같은 이름).
+- 해상도: 노드가 active인 동안만 `depth_switch_node`가 손목 카메라 컬러를 1920x1080x15로 올리고, 비활성이 되면
+  3초 뒤 원래 해상도로 되돌립니다 (전환 때 영상이 1~3초 끊김). 노드는 폭이 `want_width`(1920)인 영상이 올 때까지
+  판정을 미루고, `want_width_wait`(8초)가 지나면 경고 후 그대로 진행합니다. 웹캠·헤드 카메라·bag으로 돌릴 때는
+  `want_width: 0`. `depth_switch_node`는 `lane_nav` / `box_pose` launch가 손목 카메라와 함께 띄웁니다.
 
 ### 태스크 플래너 연동
 
