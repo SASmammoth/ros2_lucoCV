@@ -13,7 +13,8 @@
 
 깊이 카메라 여러 대 (cameras 파라미터, 기본 head + wrist): 카메라마다 n_frames 장으로 따로 추정한 뒤
 상자 종류마다 하나만 남김. cameras 순서가 우선순위: 헤드가 ok 로 찾으면 헤드 결과, 헤드에 없거나 ok 가
-아닐 때만 손목 결과. 앞 카메라(헤드)가 찾은 자세는 다음 카메라의 추가
+아닐 때만 손목 결과
+(헤드에서 옆이 잘려 크기를 모르면 크기를 확인한 손목이 먼저, size_check.py). 앞 카메라(헤드)가 찾은 자세는 다음 카메라의 추가
 시작점으로 씀 (손목이 윗부분만 볼 때 앞 / 뒤 벽을 헷갈리지 않게). 영상이 안 들어오는 카메라는 건너뜀.
 헤드는 lane_nav 장착 보정을 쓰고, 손목은 top_cut(헤진 윗부분 버림)과 바닥 보정(floor.py: 프레임마다
 깊이의 바닥 면으로 카메라 기울기·높이를 바로잡음, 팔 오차 대응)을 씀.
@@ -69,8 +70,8 @@ from .camera_calib import APPLIED_TOPIC, CameraCalib, no_correction, parse_appli
 from .cloud import draw_wireframe, EDGES, transform
 from .detections import decode, names_of, stamp_key
 from .floor import floor_correction, FloorParams
-from .estimator import (Box, CloudParams, estimate_frame, merge_cameras, merge_frames,
-                        seeds_from, select_boxes)
+from .estimator import (Box, CloudParams, drop_rejected, estimate_frame, merge_cameras,
+                        merge_frames, seeds_from, select_boxes)
 from .interface import box_to_msg
 from .images import color_to_bgr, depth_to_array, draw_dets, mono8_to_array, to_jpeg_msg
 from .lifecycle_guard import guard_change_state
@@ -271,7 +272,8 @@ class BoxPoseNode(Node):
         # 크기 검사 (size_check.py): 마스크 + 깊이로 잰 크기가 상자 치수와 다른 검출(합판 등)을 뺌
         self.size_params = SizeParams(
             tol=p('size_tol', 0.25), margin=p('size_margin', 0.02),
-            top_margin=p('size_top_margin', 0.10), min_ratio=p('size_min_ratio', 0.5))
+            top_margin=p('size_top_margin', 0.10), min_ratio=p('size_min_ratio', 0.85),
+            min_height_ratio=p('size_min_height_ratio', 0.5))
         self.size_checked = {i: self.size_params for i in range(2)
                              if p(f'box{i}_size_check', i == 1)}
 
@@ -620,7 +622,8 @@ class BoxPoseNode(Node):
             response.success = b.ok
             response.message = (f'{b.class_name} x={b.x:+.3f} y={b.y:+.3f} '
                                 f'th={np.rad2deg(b.th):+.1f}deg [{picked[0].camera}]'
-                                + ('' if b.ok else f' NG: {b.reason}'))
+                                + ('' if b.ok else f' NG: {b.reason}')
+                                + ('' if picked[0].size_known else ' (잘려 보여 크기 확인 못 함)'))
         return response
 
     def collect(self, timeout=5.0, alive=2.0, names=None, mode='det'):
@@ -699,6 +702,7 @@ class BoxPoseNode(Node):
             return self.fail('추정 중에 비활성으로 바뀜')
         found, errors, shown = [], [], []   # shown: 카메라별 마지막 (프레임, T, k, 검출)
         n_used, stamp = 0, None
+        used = {}                           # 카메라별 추정에 쓴 프레임 수
         seeds = {}                          # 앞 카메라(헤드)의 ok 결과 → 다음 카메라의 추가 시작점
         rejected = []                       # 크기가 안 맞아 뺀 검출 (카메라, class_id, 점수, SizeResult)
         floor_log = {}                      # 카메라별 마지막 프레임의 바닥 보정 (FloorFix)
@@ -741,6 +745,7 @@ class BoxPoseNode(Node):
             for class_id, betas in seeds_from(merged).items():
                 seeds.setdefault(class_id, []).extend(betas)
             n_used += len(results)
+            used[name] = len(results)
             shown.append((cam, *last))
             t = last[0][0].header.stamp
             if stamp is None or (t.sec, t.nanosec) > (stamp.sec, stamp.nanosec):
@@ -754,10 +759,16 @@ class BoxPoseNode(Node):
         reject_text = self.describe_rejected(rejected)
         if reject_text:
             self.get_logger().warning(f'크기가 안 맞아 뺀 검출: {reject_text}')
+        found, dropped = drop_rejected(found, rejected, used)
+        for box, by, why in dropped:
+            self.get_logger().warning(f'{box.spec.name} ({box.camera}): 잘려 보여 크기를 모르는데 '
+                                      f'{by} 가 같은 자리를 크기로 거름 ({why}) → 버림')
         boxes = merge_cameras(found, self.camera_names)    # cameras 순서 = 우선순위
         for box in boxes:
             if not box.ok:
                 self.get_logger().warning(f'{box.spec.name} ({box.camera}): {box.reason}')
+            elif not box.size_known:
+                self.get_logger().warning(f'{box.spec.name} ({box.camera}): 화면 끝에서 잘려 크기 확인 못 함')
         self.last = (stamp, boxes, n_used)
         self.last_rejected = {self.specs[c].name: self.describe_rejected(
             [r for r in rejected if r[1] == c]) for c in {r[1] for r in rejected}}

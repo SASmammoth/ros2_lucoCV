@@ -30,6 +30,7 @@ class Box:
     reason: str
     points: np.ndarray          # 최적화에 쓴 점 (base)
     camera: str = ''            # 이 결과를 낸 카메라 (head / wrist)
+    size_known: bool = True     # False: 화면 끝에서 잘려 크기가 맞는지 확인 못 함 (size_check.py)
 
     def to_dict(self, floor_z, tol):
         return {
@@ -40,6 +41,7 @@ class Box:
             'rms': float(self.rms), 'n_points': int(self.n_points),
             'score': float(self.score), 'ok': bool(self.ok), 'reason': self.reason,
             'ambiguous_90': bool(is_square(self.spec, tol)), 'camera': self.camera,
+            'size_known': bool(self.size_known),
         }
 
 
@@ -64,10 +66,12 @@ def estimate_frame(dets, depth, k, T, specs, cloud_params, fit_params, log=None,
         spec = specs.get(class_id)
         if spec is None:
             continue
+        size_known = True
         if size_params and class_id in size_params:
             size = check_size(depth, mask, k, T, spec, fit_params.floor_z, size_params[class_id],
                               cloud_params.depth_scale, cloud_params.mask_erode_px,
                               cloud_params.z_floor)
+            size_known = size.known
             if not size.ok:
                 if rejected is not None:
                     rejected.append((class_id, score, size))
@@ -84,7 +88,7 @@ def estimate_frame(dets, depth, k, T, specs, cloud_params, fit_params, log=None,
             continue
         res.beta[2] = normalize(res.beta[2], order_of(spec, fit_params.sym90_tol))
         boxes.append(Box(class_id, spec, score, res.beta, res.rms, res.n_points,
-                         res.ok, res.reason, pts, camera))
+                         res.ok, res.reason, pts, camera, size_known))
     return boxes
 
 
@@ -128,8 +132,36 @@ def merge_frames(frames, fit_params, max_pos_std=0.01, max_theta_std_deg=3.0):
         out.append(Box(last.class_id, spec, float(np.median([b.score for b in good])), beta,
                        float(np.median([b.rms for b in good])),
                        int(np.median([b.n_points for b in good])), not reason, reason,
-                       last.points, last.camera))
+                       last.points, last.camera, any(b.size_known for b in boxes)))
     return out
+
+
+def drop_rejected(boxes, rejected, n_frames):
+    """
+    크기를 모르는 결과(size_known = False, 화면 끝에서 잘림) 중 다른 카메라가 크기로 거른 물체를 버림.
+
+    boxes: 카메라별 merge_frames 결과를 합친 list. rejected: [(카메라, class_id, score, SizeResult)].
+    n_frames: {카메라: 추정에 쓴 프레임 수}.
+    어느 카메라가 같은 자리(한 변 안)의 물체를 절반 이상의 프레임에서 크기 때문에 걸렀으면 버림.
+    반환 (남은 boxes, [(버린 Box, 거른 카메라, 이유), ...]).
+    """
+    keep, dropped = [], []
+    for box in boxes:
+        side = max(box.spec.L, box.spec.W)
+        if box.size_known:
+            keep.append(box)
+            continue
+        near = {}
+        for camera, class_id, _, size in rejected:
+            if (class_id == box.class_id and size.decisive
+                    and np.linalg.norm(np.subtract(size.center, box.beta[:2])) < side):
+                near.setdefault(camera, []).append(size.reason)
+        by = next((c for c, r in near.items() if 2 * len(r) >= n_frames.get(c, 1)), None)
+        if by is None:
+            keep.append(box)
+        else:
+            dropped.append((box, by, near[by][-1]))
+    return keep, dropped
 
 
 def merge_cameras(boxes, priority=('head', 'wrist')):
@@ -137,13 +169,14 @@ def merge_cameras(boxes, priority=('head', 'wrist')):
     여러 카메라의 결과(각각 merge_frames 한 것)에서 상자 종류마다 하나만 남김.
 
     경기장에 같은 종류 상자는 하나뿐이라고 보고, 위치가 달라도(한 카메라가 잘못 맞춘 경우) 하나만.
-    고르는 순서: ok → priority 앞쪽 카메라 (헤드가 더 정확하므로 헤드가 찾으면 헤드, 손목에서만
-    찾으면 손목) → rms 작은 것 → 점 많은 것. priority 에 없는 카메라는 맨 뒤.
+    고르는 순서: ok → 크기를 확인한 것(size_known) → priority 앞쪽 카메라 (헤드가 더 정확하므로
+    헤드가 찾으면 헤드, 손목에서만 찾으면 손목) → rms 작은 것 → 점 많은 것.
+    priority 에 없는 카메라는 맨 뒤.
     """
     rank = {name: i for i, name in enumerate(priority)}
     out = {}
-    for box in sorted(boxes, key=lambda b: (not b.ok, rank.get(b.camera, len(rank)), b.rms,
-                                            -b.n_points)):
+    for box in sorted(boxes, key=lambda b: (not b.ok, not b.size_known,
+                                            rank.get(b.camera, len(rank)), b.rms, -b.n_points)):
         out.setdefault(box.class_id, box)
     return list(out.values())
 
@@ -167,5 +200,5 @@ def select_boxes(boxes, class_name=''):
     return sorted(picked, key=lambda b: (not b.ok, -b.score, float(np.hypot(*b.beta[:2]))))
 
 
-__all__ = ['Box', 'BoxSpec', 'CloudParams', 'FitParams', 'estimate_frame', 'merge_cameras',
-           'merge_frames', 'seeds_from', 'select_boxes']
+__all__ = ['Box', 'BoxSpec', 'CloudParams', 'FitParams', 'drop_rejected', 'estimate_frame',
+           'merge_cameras', 'merge_frames', 'seeds_from', 'select_boxes']
