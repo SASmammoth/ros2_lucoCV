@@ -43,7 +43,9 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import String
 
 DEFAULT_STATUS_USERS = {
-    'head': ['/camera_calib/status'],
+    # 3D Nav VICTIM 단계 (luco3dnav victim_detector): 카메라를 쓰는 동안 running (2026-12-21)
+    'head': ['/camera_calib/status', '/victim_detector/head/status'],
+    'wrist': ['/victim_detector/wrist/status'],
 }
 # 카메라 → (컬러 해상도를 올릴 사용 노드, 올릴 프로파일, 원래 값을 모를 때 되돌릴 프로파일)
 DEFAULT_COLOR = {
