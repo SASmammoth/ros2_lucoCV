@@ -34,10 +34,11 @@
     보내 제어기가 계속 시도함 (MPPI 는 매번 궤적을 새로 뽑아서 계속 시도하면 결국 지나가는 경우가 많음, 실차 12-21).
     훑기는 한 번 막힐 때 rescan_max 번까지, 훑는 중(rescan_wait)에는 다시 부르지 않음.
     이 코드의 막힘은 rescan_hold_timeout(30 초), 그 밖은 hold_timeout(15 초) 넘으면 실패.
-    단 MPPI 모드에서 104 막힘이 rescan_hold_timeout 을 넘으면 실패 대신 RPP 로 잠깐 (rpp_assist_time 2 초):
+    단 MPPI 모드에서 104 막힘이 rpp_assist_after(10 초)를 넘으면 RPP 로 잠깐 (rpp_assist_time 2 초):
       RPP 제어기도 활성 -> 같은 경로를 RPP 로 rpp_assist_time 동안 -> RPP 목표 취소(정지) -> 0.2 초 뒤 MPPI 로
       다시 목표, RPP 는 비활성. 막힘 시간 처음부터.
-      RPP 는 차선 지도를 안 보고 경로만 따라가서 빠듯한 구간을 지나감. 한 주행에 rpp_assist_max 번까지, 넘으면 실패.
+      RPP 는 차선 지도를 안 보고 경로만 따라가서 빠듯한 구간을 지나감. 한 주행에 rpp_assist_max 번까지,
+      다 쓴 뒤에는 rescan_hold_timeout 을 넘으면 실패.
     (기본 끔) 훑는 동안 지나온 차로 중심선을 따라 backup_dist 만큼 후진:
       주행 중 /lane/path 마다 crumb_ahead 앞 점(이미 차로 가운데로 들어간 점)을 모아 두고(crumbs),
       로봇 뒤쪽(base_footprint +x, 라이다 쪽)에 있는 점들을 lane_drive 가 직접 따라감 (차로 방향 + 중심선 쪽으로
@@ -198,6 +199,7 @@ class LaneDrive(Node):
         self.path_scan = self.create_client(Trigger, f'/{self.path_node}/scan')
         self.rescans = 0                # 지금 막힘에서 훑은 횟수
         # MPPI 가 104 로 오래 막히면 RPP 로 잠깐 (위 docstring)
+        self.assist_after = p('rpp_assist_after', 10.0).value
         self.assist_time = p('rpp_assist_time', 2.0).value
         self.assist_max = p('rpp_assist_max', 3).value
         self.assist = None              # None / 'activating' / 'driving'
@@ -712,7 +714,7 @@ class LaneDrive(Node):
         self.get_logger().warn(f'{why} ({self.aborts}번째, {blocked:.0f}초째 막힘)')
         stuck = code in self.rescan_codes
         limit = self.rescan_hold if stuck else self.hold_timeout
-        if blocked > limit and stuck and self.assist is None and self.run_mode != 'rpp' \
+        if blocked > self.assist_after and stuck and self.assist is None and self.run_mode != 'rpp' \
                 and 'rpp' in self.ctrl and self.assists < self.assist_max:
             self.start_assist(t, why)
         elif blocked > limit:
@@ -750,7 +752,7 @@ class LaneDrive(Node):
         self.retry_at = t + 1e6             # 목표는 tick_assist 가 RPP 가 켜진 뒤에 보냄
         self.lc.set_target('active', only=self.common + [self.ctrl[self.run_mode][0],
                                                          self.ctrl['rpp'][0]])
-        self.get_logger().warn(f'{self.rescan_hold:.0f}초 넘게 막힘 -> RPP 로 {self.assist_time:.1f}초 '
+        self.get_logger().warn(f'{self.assist_after:.0f}초 넘게 막힘 -> RPP 로 {self.assist_time:.1f}초 '
                                f'({self.assists}/{self.assist_max})')
         self.status(f'stopped: {why} -> RPP 로 잠깐 ({self.assists}/{self.assist_max})'[:120])
 
