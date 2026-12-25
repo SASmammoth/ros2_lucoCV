@@ -59,8 +59,8 @@ from .ros_util import (corrected_camera, image_to_numpy, planar_pose, transform_
 # 실행 중에 바꿀 수 있는 검출 파라미터 (이름 = DetectParams 필드 이름)
 DETECT_LIVE = ('roi_top_ratio', 'white_s_max', 'white_v_min', 'yellow_h', 'yellow_s_min',
                'yellow_v_min', 'local_contrast', 'local_win', 'tophat_win', 'tophat_min',
-               'tophat_v_min', 'median_px', 'tophat_scale', 'tophat_blob_min', 'min_px_area',
-               'max_line_width', 'min_blob_area')
+               'tophat_v_min', 'median_px', 'tophat_scale', 'min_px_area', 'max_line_width',
+               'min_blob_area', 'floor_ratio', 'floor_ratio_long', 'short_len')
 
 
 class LaneGridNode(Node):
@@ -102,10 +102,12 @@ class LaneGridNode(Node):
             tophat_v_min=p('tophat_v_min', 140).value,
             median_px=p('median_px', 5).value,
             tophat_scale=p('tophat_scale', 0.5).value,
-            tophat_blob_min=p('tophat_blob_min', 0).value,
             min_px_area=p('min_px_area', 0).value,
             max_line_width=p('max_line_width', 0.05).value,
-            min_blob_area=p('min_blob_area', 0.002).value)
+            min_blob_area=p('min_blob_area', 0.002).value,
+            floor_ratio=p('floor_ratio', 0.0).value,
+            floor_ratio_long=p('floor_ratio_long', 1.2).value,
+            short_len=p('short_len', 0.32).value)
         self.stride = p('pixel_stride', 2).value       # 마스크 픽셀 솎기 (계산량)
         # 투영 (명세 6장)
         self.z_floor = p('z_floor', 0.0).value          # base_front 는 바닥 높이 (base_footprint 기준)
@@ -435,8 +437,9 @@ class LaneGridNode(Node):
 
         dp = self.dp            # 한 프레임 안에서는 같은 값 (실행 중 파라미터 변경)
         white, yellow = detect.color_masks(bgr, dp)
-        w_odom, w_n = self.mask_to_odom(white, depth_m, R_bc, t_bc, pose, dp)
-        y_odom, _ = self.mask_to_odom(yellow, depth_m, R_bc, t_bc, pose, dp)
+        ratio = detect.floor_ratio_map(bgr) if dp.floor_ratio > 0 else None
+        w_odom, w_n, w_drop = self.mask_to_odom(white, depth_m, R_bc, t_bc, pose, dp, ratio)
+        y_odom, _, _ = self.mask_to_odom(yellow, depth_m, R_bc, t_bc, pose, dp)
 
         # 보이는 칸 (7.1)
         self.grid.recenter(pose[0], pose[1])
@@ -458,7 +461,7 @@ class LaneGridNode(Node):
         self.ms.append(ms)
         self.frames += 1
         if self.debug_pub.get_subscription_count() > 0:
-            self.publish_debug(color_msg.header.stamp, bgr, white, yellow, w_n, ms)
+            self.publish_debug(color_msg.header.stamp, bgr, white, yellow, w_n, ms, w_drop)
         if self.frames % 20 == 0:
             m = np.array(self.ms[-20:])
             st = (f'frames {self.frames} hits {w_n} yellow {len(y_odom)} '
@@ -471,21 +474,29 @@ class LaneGridNode(Node):
             self.get_logger().info(st)
             self.ms = self.ms[-20:]
 
-    def mask_to_odom(self, mask, depth_m, R_bc, t_bc, pose, dp):
-        """마스크 → (식 1) 바닥 투영 → 거리 범위 → (식 3) 높이 검사 → 모양 필터 → odom xy."""
+    def mask_to_odom(self, mask, depth_m, R_bc, t_bc, pose, dp, ratio=None):
+        """마스크 → (식 1) 바닥 투영 → 거리 범위 → (식 3) 높이 검사 → 모양 / 밝기 필터 → odom xy.
+
+        ratio: 1/2 크기의 V / 바닥 V (흰 선만). 반환: (odom xy, 점 수, 필터가 버린 픽셀 (u, v))
+        """
         u, v = detect.mask_pixels(mask, self.stride)
         if len(u) == 0:
-            return np.zeros((0, 2)), 0
+            return np.zeros((0, 2)), 0, (u, v)
         pb, ok = ground.project_to_floor(u, v, self.K, R_bc, t_bc, self.z_floor, dist=self.D)
         r = np.hypot(pb[:, 0], pb[:, 1])
         ok &= (r >= self.d_min) & (r <= self.d_max)
         if depth_m is not None:
             ok &= ground.height_keep(u, v, depth_m[v, u], self.K, R_bc, t_bc, self.z_floor,
                                      self.h_tol0, self.h_tol1)
-        xy = pb[ok, :2]
-        if len(xy):
-            xy = xy[detect.width_filter(xy, dp)]
-        return (ground.se2_apply(*pose, xy) if len(xy) else np.zeros((0, 2))), len(xy)
+        xy, u, v = pb[ok, :2], u[ok], v[ok]
+        if len(xy) == 0:
+            return np.zeros((0, 2)), 0, (u, v)
+        if ratio is not None:
+            h, w = ratio.shape
+            ratio = ratio[np.minimum(v // 2, h - 1), np.minimum(u // 2, w - 1)]
+        keep = detect.width_filter(xy, dp, ratio)
+        xy = xy[keep]
+        return (ground.se2_apply(*pose, xy) if len(xy) else xy), len(xy), (u[~keep], v[~keep])
 
     # ---------------- 발행 ----------------
     def publish_obstacles(self, stamp, depth_m, R_bc, t_bc):
@@ -560,10 +571,16 @@ class LaneGridNode(Node):
         m.pose.orientation.x, m.pose.orientation.y, m.pose.orientation.z, m.pose.orientation.w = q
         self.finish_pub.publish(m)
 
-    def publish_debug(self, stamp, bgr, white, yellow, n_hits, ms):
+    def publish_debug(self, stamp, bgr, white, yellow, n_hits, ms, drop):
+        """초록 = 흰 선, 빨강 = 노란 선, 회색 = 바닥 투영 뒤 모양 / 밝기 필터가 버린 곳 (배선함 등)."""
         img = bgr.copy()
         img[white > 0] = (0.4 * img[white > 0] + (0, 153, 0)).astype(np.uint8)
         img[yellow > 0] = (0.4 * img[yellow > 0] + (0, 0, 153)).astype(np.uint8)
+        if len(drop[0]):
+            m = np.zeros(white.shape, np.uint8)
+            m[drop[1], drop[0]] = 255
+            m = cv2.dilate(m, np.ones((self.stride + 1,) * 2, np.uint8))
+            img[(m > 0) & (white > 0)] = (128, 128, 128)
         top = int(round(img.shape[0] * self.dp.roi_top_ratio))
         cv2.line(img, (0, top), (img.shape[1] - 1, top), (255, 128, 0), 1)
         txt = f'hits {n_hits}  {ms:.0f} ms' + ('  FINISH' if self.fd.confirmed else '')
