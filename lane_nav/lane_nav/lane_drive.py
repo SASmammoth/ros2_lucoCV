@@ -34,7 +34,7 @@
     보내 제어기가 계속 시도함 (MPPI 는 매번 궤적을 새로 뽑아서 계속 시도하면 결국 지나가는 경우가 많음, 실차 12-21).
     훑기는 한 번 막힐 때 rescan_max 번까지, 훑는 중(rescan_wait)에는 다시 부르지 않음.
     이 코드의 막힘은 rescan_hold_timeout(30 초), 그 밖은 hold_timeout(15 초) 넘으면 실패.
-    단 MPPI 모드에서 104 막힘이 rpp_assist_after(5 초)를 넘으면 RPP 로 잠깐 (rpp_assist_time 2 초):
+    단 MPPI 모드에서 104 막힘이 rpp_assist_after 이상이면 (0 = 첫 104 에서 바로) RPP 로 잠깐 (rpp_assist_time 2 초):
       RPP 제어기도 활성 -> 같은 경로를 RPP 로 rpp_assist_time 동안 -> RPP 목표 취소(정지) -> 0.2 초 뒤 MPPI 로
       다시 목표, RPP 는 비활성. 막힘 시간 처음부터.
       RPP 는 차선 지도를 안 보고 경로만 따라가서 빠듯한 구간을 지나감. 한 주행에 rpp_assist_max 번까지,
@@ -714,8 +714,8 @@ class LaneDrive(Node):
         self.get_logger().warn(f'{why} ({self.aborts}번째, {blocked:.0f}초째 막힘)')
         stuck = code in self.rescan_codes
         limit = self.rescan_hold if stuck else self.hold_timeout
-        if blocked > self.assist_after and stuck and self.assist is None and self.run_mode != 'rpp' \
-                and 'rpp' in self.ctrl and self.assists < self.assist_max:
+        if blocked >= self.assist_after and stuck and self.assist is None \
+                and self.run_mode != 'rpp' and 'rpp' in self.ctrl and self.assists < self.assist_max:
             self.start_assist(t, why)
         elif blocked > limit:
             self.end(f'failed: {limit:.0f}초 넘게 막힘 ({why})', warn=True)
@@ -752,7 +752,7 @@ class LaneDrive(Node):
         self.retry_at = t + 1e6             # 목표는 tick_assist 가 RPP 가 켜진 뒤에 보냄
         self.lc.set_target('active', only=self.common + [self.ctrl[self.run_mode][0],
                                                          self.ctrl['rpp'][0]])
-        self.get_logger().warn(f'{self.assist_after:.0f}초 넘게 막힘 -> RPP 로 {self.assist_time:.1f}초 '
+        self.get_logger().warn(f'{t - self.block_since:.0f}초째 막힘 -> RPP 로 {self.assist_time:.1f}초 '
                                f'({self.assists}/{self.assist_max})')
         self.status(f'stopped: {why} -> RPP 로 잠깐 ({self.assists}/{self.assist_max})'[:120])
 
