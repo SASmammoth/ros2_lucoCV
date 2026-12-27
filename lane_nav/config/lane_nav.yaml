@@ -54,7 +54,8 @@ lane_grid_node:
     # 바닥 배선함 거르기 (12-26, 예전 tophat_blob_min 45 대신): 덩어리의 밝기 / 주변 바닥 밝기 (0 이면 안 거름).
     # short_len 보다 짧으면 floor_ratio, 길면 floor_ratio_long 배 이상이어야 차선. bag(12-23 / 24 / 26)에서
     # 배선함 1.2 ~ 1.4 배 · 28 cm 이하, 테이프 약 1.9 배 (흔들려 흐려지면 1.3 ~ 1.4 배지만 길게 이어짐)
-    floor_ratio: 1.4
+    # 12-27 1.4 -> 1.45: 배선함이 1.37 ~ 1.39 배까지 올라와 여유가 없었음. 1.5 부터는 흐려진 차선이 빠짐 (12-23 bag)
+    floor_ratio: 1.45
     floor_ratio_long: 1.2
     short_len: 0.32
     pixel_stride: 2

@@ -479,7 +479,7 @@ class LaneGridNode(Node):
     def mask_to_odom(self, mask, depth_m, R_bc, t_bc, pose, dp, ratio=None):
         """마스크 → (식 1) 바닥 투영 → 거리 범위 → (식 3) 높이 검사 → 모양 / 밝기 필터 → odom xy.
 
-        ratio: 1/2 크기의 V / 바닥 V (흰 선만). 반환: (odom xy, 점 수, 필터가 버린 픽셀 (u, v))
+        ratio: 1/2 크기의 V / 바닥 V (흰 선만). 반환: (odom xy, 점 수, 안 쓴 픽셀 (u, v))
         """
         u, v = detect.mask_pixels(mask, self.stride)
         if len(u) == 0:
@@ -490,15 +490,17 @@ class LaneGridNode(Node):
         if depth_m is not None:
             ok &= ground.height_keep(u, v, depth_m[v, u], self.K, R_bc, t_bc, self.z_floor,
                                      self.h_tol0, self.h_tol1)
-        xy, u, v = pb[ok, :2], u[ok], v[ok]
+        xy = pb[ok, :2]
         if len(xy) == 0:
             return np.zeros((0, 2)), 0, (u, v)
         if ratio is not None:
             h, w = ratio.shape
-            ratio = ratio[np.minimum(v // 2, h - 1), np.minimum(u // 2, w - 1)]
+            ratio = ratio[np.minimum(v[ok] // 2, h - 1), np.minimum(u[ok] // 2, w - 1)]
         keep = detect.width_filter(xy, dp, ratio)
         xy = xy[keep]
-        return (ground.se2_apply(*pose, xy) if len(xy) else xy), len(xy), (u[~keep], v[~keep])
+        used = np.zeros(len(u), bool)
+        used[np.flatnonzero(ok)[keep]] = True
+        return (ground.se2_apply(*pose, xy) if len(xy) else xy), len(xy), (u[~used], v[~used])
 
     # ---------------- 발행 ----------------
     def publish_obstacles(self, stamp, depth_m, R_bc, t_bc):
@@ -574,7 +576,7 @@ class LaneGridNode(Node):
         self.finish_pub.publish(m)
 
     def publish_debug(self, stamp, bgr, white, yellow, n_hits, ms, drop):
-        """초록 = 흰 선, 빨강 = 노란 선, 회색 = 바닥 투영 뒤 모양 / 밝기 필터가 버린 곳 (배선함 등)."""
+        """초록 = 흰 선, 빨강 = 노란 선, 회색 = 찾았지만 안 쓴 곳 (거리 / 높이 / 모양 / 밝기)."""
         img = bgr.copy()
         img[white > 0] = (0.4 * img[white > 0] + (0, 153, 0)).astype(np.uint8)
         img[yellow > 0] = (0.4 * img[yellow > 0] + (0, 0, 153)).astype(np.uint8)
