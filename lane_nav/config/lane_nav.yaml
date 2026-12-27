@@ -74,7 +74,8 @@ lane_grid_node:
     h_tol0: 0.03
     h_tol1: 0.01
     vis_margin: 10
-    vis_depth_tol: 0.05
+    vis_depth_tol: 0.05             # 깊이가 바닥보다 이만큼 (+ 0.02 z²) 넘게 가까우면 물체에 가린 곳
+    vis_depth_far: 0.25             # 바닥보다 멀게 나온 것은 여기까지 본 곳 (12-27, 깊이가 먼 바닥을 5 ~ 9 cm 멀게 잼)
 
     # 격자
     size: 3.0

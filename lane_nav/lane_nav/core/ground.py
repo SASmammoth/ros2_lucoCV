@@ -128,12 +128,14 @@ def floor_depth(p_b, K, R_bc, t_bc):
 
 
 def visible_floor(p_b, K, R_bc, t_bc, width, height, d_min, d_max,
-                  margin=10, v_min=0.0, depth_img=None, depth_tol=0.05):
+                  margin=10, v_min=0.0, depth_img=None, depth_tol=0.05, depth_far=0.25):
     """바닥 점(base 좌표)이 지금 카메라에 "보이는지" (명세 7.1).
 
     - 영상 안 (가장자리 margin px, 위쪽 ROI v_min 아래)
     - 수평 거리 d_min ~ d_max
-    - depth_img 가 있으면: 그 픽셀 깊이가 바닥 깊이와 depth_tol 안 (앞에 물체가 가리지 않음).
+    - depth_img 가 있으면: 그 픽셀 깊이가 바닥보다 depth_tol 넘게 가까우면 물체에 가린 것 = "안 보임".
+      멀게 나온 것은 가린 것이 아니므로 depth_far 까지 보인 것으로 침. D435 깊이가 먼 바닥(약 1.1 m)을
+      5 ~ 9 cm 멀게 재서, 양쪽을 같게 보면 직각 코너 출구가 "못 본 곳"이 되어 경로가 짧아졌음 (2026-12-27).
       깊이가 0(없음)인 픽셀은 "안 보임". depth_img 가 None 이면 이 검사는 하지 않는다 (시뮬레이션).
     반환: (N,) bool
     """
@@ -147,7 +149,7 @@ def visible_floor(p_b, K, R_bc, t_bc, width, height, d_min, d_max,
         iu = np.clip(np.round(u).astype(int), 0, width - 1)
         iv = np.clip(np.round(v).astype(int), 0, height - 1)
         d = np.asarray(depth_img, dtype=float)[iv, iu]
-        vis &= (d > 0) & (np.abs(d - zc) <= depth_tol + 0.02 * zc * zc)
+        vis &= (d > 0) & (d >= zc - depth_tol - 0.02 * zc * zc) & (d <= zc + depth_far)
     return vis
 
 

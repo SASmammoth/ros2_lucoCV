@@ -117,6 +117,7 @@ class LaneGridNode(Node):
         self.h_tol1 = p('h_tol1', 0.01).value
         self.vis_margin = p('vis_margin', 10).value
         self.vis_depth_tol = p('vis_depth_tol', 0.05).value
+        self.vis_depth_far = p('vis_depth_far', 0.25).value
         # 격자 (명세 7장)
         self.gp = GridParams(
             size=p('size', 3.0).value, resolution=p('resolution', 0.02).value,
@@ -448,7 +449,8 @@ class LaneGridNode(Node):
         pb = np.column_stack([pb, np.full(len(pb), self.z_floor)])
         vis = ground.visible_floor(pb, self.K, R_bc, t_bc, W, H, self.d_min, self.d_max,
                                    margin=self.vis_margin, v_min=dp.roi_top_ratio * H,
-                                   depth_img=depth_m, depth_tol=self.vis_depth_tol)
+                                   depth_img=depth_m, depth_tol=self.vis_depth_tol,
+                                   depth_far=self.vis_depth_far)
         self.grid.update(w_odom, vis.reshape(self.grid.n, self.grid.n))
 
         # 노란 선 (경로가 있으면 경로 방향, 없으면 로봇 방향 기준)
